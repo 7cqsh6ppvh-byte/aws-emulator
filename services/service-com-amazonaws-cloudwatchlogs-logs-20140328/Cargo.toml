@@ -124,6 +124,10 @@ grok = { version = "2.4", default-features = false, features = ["regex"] }
 # attribute as base64, which is how a record that arrived as protobuf is projected onto that
 # encoding (`state::open_telemetry`).
 base64 = "0.22"
+# `ipnet`: the subnet a Logs Insights `isIpInSubnet` family function tests an address against is
+# written in CIDR notation, so the block and the membership test are read by this maintained
+# implementation rather than by hand-rolled bit arithmetic.
+ipnet = "2"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

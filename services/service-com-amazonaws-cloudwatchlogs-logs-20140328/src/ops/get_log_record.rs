@@ -88,10 +88,11 @@
 //! mint whose log group, log stream or event this store no longer holds is refused as the
 //! missing resource, naming the resource that is gone.
 //!
-//! `unmask` "display[s] the log event fields with all sensitive data unmasked", which this
-//! store's events already are: it holds every event's raw message, as this service's other
-//! event reads do (`crate::ops::get_log_events`, `crate::ops::filter_log_events`), so there
-//! is nothing masked for it to reveal.
+//! `unmask` "display[s] the log event fields with all sensitive data unmasked", which selects
+//! WHICH version of the event's message the record reports: the de-identified one a data
+//! protection policy leaves by default, and the message as it was ingested where the reader
+//! asked for it — the same choice this service's other event reads make
+//! (`crate::ops::get_log_events`, `crate::ops::filter_log_events`).
 //!
 //! Nothing here mutates the store: retrieving a record reports an event, so a request leaves
 //! every log group, stream and event exactly as a later reader finds them.
@@ -160,21 +161,30 @@ const INVALID_POINTER_MESSAGE: &str = "InvalidParameter Unable to deserialize to
 /// unit every timestamp of this service carries — while an Insights RESULT TABLE renders them
 /// for reading (`crate::state::insights::format_timestamp`), which is the form
 /// `GetQueryResults` answers a row in. So the record retrieved here is that row's record with
-/// each instant stated in the record's own unit ([`epoch_millis_instants`]).
+/// each instant stated in the record's own unit ([`reported_fields`]).
 const INSTANT_FIELDS: [&str; 2] = [
     crate::state::insights::FIELD_TIMESTAMP,
     crate::state::insights::FIELD_INGESTION_TIME,
 ];
 
-/// `record` with every instant field it carries stated in epoch milliseconds.
+/// `record` with every instant field it carries stated in epoch milliseconds, and its message
+/// as `unmask` asks for it.
 ///
 /// The instant is the one the rendering stands for, read back through the reading that undoes
 /// it (`crate::state::insights::parse_timestamp`), so the record reports the event's own
 /// stored instant and nothing is recomputed from the clock. A field carrying anything else is
 /// left exactly as the record holds it.
-fn epoch_millis_instants(
+///
+/// `unmask` selects WHICH version of the message the record reports: a record carries the
+/// de-identified message a data protection policy leaves, and the original where the reader
+/// asked for it ("specify true to display the log event fields with all sensitive data unmasked
+/// and visible", `GetLogRecord$unmask`) — the same choice the event reads make
+/// (`crate::state::StoredEvent::message_as_read`).
+fn reported_fields(
     record: crate::state::insights::Record,
+    unmask: bool,
 ) -> ::std::collections::HashMap<String, String> {
+    let original = record.unmasked_message.clone();
     let mut fields = record.values;
     for field in INSTANT_FIELDS {
         let Some(value) = fields.get_mut(field) else {
@@ -182,6 +192,11 @@ fn epoch_millis_instants(
         };
         if let Some(millis) = crate::state::insights::parse_timestamp(value) {
             *value = millis.to_string();
+        }
+    }
+    if unmask {
+        if let Some(original) = original {
+            fields.insert(crate::state::insights::FIELD_MESSAGE.to_string(), original);
         }
     }
     fields.into_iter().collect()
@@ -232,10 +247,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // `ctx` carries only request metadata: the record is named by the pointer and by
-        // nothing about the request. `unmask` reveals nothing further here: this read reports
-        // the event's message as it was ingested, a data protection policy's masked rendering
-        // being applied on the two reads that report it (`crate::state::data_protection`).
-        let _ = (ctx, input.unmask);
+        // nothing about the request. `unmask` selects which version of the event's message the
+        // record reports ([`reported_fields`]), the way it does on the event reads.
+        let _ = ctx;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetLogRecordError::from(GetLogRecordErrorModeled::ServiceUnavailableException(
@@ -275,7 +289,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // record the addressed event is — each instant of it stated in the epoch milliseconds
         // the event is stored under ([`INSTANT_FIELDS`]).
         Ok(GetLogRecordOutput {
-            log_record: Some(epoch_millis_instants(record)),
+            log_record: Some(reported_fields(record, input.unmask)),
         })
     }
 }

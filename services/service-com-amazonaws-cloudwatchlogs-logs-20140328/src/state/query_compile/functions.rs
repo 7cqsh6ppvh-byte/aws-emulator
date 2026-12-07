@@ -189,6 +189,44 @@ pub(super) fn function_call_failure(
                 });
             }
         }
+        // A function whose signature REQUIRES an argument the call never wrote cannot be
+        // computed: the call is a call of the language, and what is wrong is that one of the
+        // arguments it is defined over is missing. The rule is stated on its own — the sentence
+        // names no function, because the clause it points at is what is wrong — and the text at
+        // fault is the whole command that writes the call, the same clause a call given a count
+        // its function does not take is pointed at above.
+        if let Some(required) = required_argument_count(&call.name) {
+            if argument_count(&characters, &call) < required {
+                let (start_char_offset, end_char_offset) = clause;
+                return Some(QueryCompileFailure {
+                    message: format!("The function {} takes {required} argument(s).", call.name),
+                    refusal: Some(format!(
+                        "{TOO_FEW_ARGUMENTS_LABEL} ([{start_char_offset},{}])",
+                        end_char_offset.saturating_sub(1)
+                    )),
+                    start_char_offset,
+                    end_char_offset,
+                });
+            }
+        }
+        // A date truncation's PERIOD is the span of time it truncates to, written as a number
+        // and a unit (`1m`, `1h`): text that is no span of time is no period, so the call is
+        // short of an argument it is defined over, which is the same fault — and the same
+        // sentence — as leaving that argument out.
+        if let Some(period) = truncation_period(&characters, &call) {
+            if crate::state::insights::expression::duration_ms(&period).is_none() {
+                let (start_char_offset, end_char_offset) = clause;
+                return Some(QueryCompileFailure {
+                    message: format!("The function {} takes a period, such as 1m.", call.name),
+                    refusal: Some(format!(
+                        "{TOO_FEW_ARGUMENTS_LABEL} ([{start_char_offset},{}])",
+                        end_char_offset.saturating_sub(1)
+                    )),
+                    start_char_offset,
+                    end_char_offset,
+                });
+            }
+        }
     }
     None
 }
@@ -275,36 +313,64 @@ fn calls(characters: &[char]) -> Vec<Call> {
 }
 
 /// How many arguments `call` was given: its argument text split on the commas that separate
-/// one argument from the next, which are the commas standing at the call's OWN bracket depth —
-/// a comma inside a nested call separates that call's arguments instead. A call whose brackets
-/// hold nothing but blank space was given none.
+/// one argument from the next ([`top_level_arguments`]).
 fn argument_count(characters: &[char], call: &Call) -> usize {
-    let inside = call.arguments_at..call.end.saturating_sub(1).max(call.arguments_at);
-    let text: String = characters[inside.start.min(characters.len())..inside.end.min(characters.len())]
-        .iter()
-        .collect();
-    if text.trim().is_empty() {
-        return 0;
+    top_level_arguments(&arguments_text(characters, call)).len()
+}
+
+/// The arguments written INSIDE a call's brackets, split on the commas standing at the call's
+/// OWN bracket depth — a comma inside a nested call separates that call's arguments instead, so
+/// `datefloor(coalesce(a, b), 1m)` is two arguments and not three.
+///
+/// Empty for a call whose brackets hold nothing but blank space: such a call was given none.
+fn top_level_arguments(inside: &str) -> Vec<String> {
+    if inside.trim().is_empty() {
+        return Vec::new();
     }
+    let mut arguments: Vec<String> = vec![String::new()];
     let mut depth = 0usize;
-    let mut separators = 0usize;
-    for character in text.chars() {
+    for character in inside.chars() {
         match character {
             '(' | '[' => depth = depth.saturating_add(1),
             ')' | ']' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => separators += 1,
+            ',' if depth == 0 => {
+                arguments.push(String::new());
+                continue;
+            }
             _ => {}
         }
+        if let Some(argument) = arguments.last_mut() {
+            argument.push(character);
+        }
     }
-    separators + 1
+    arguments
 }
 
-/// How many arguments the function `name` takes, or `None` for one whose argument count this
-/// compiler does not judge.
+/// The text standing INSIDE `call`'s brackets, as the query wrote it (with its literals blanked
+/// out, the way the scan reads them).
 ///
-/// Source for each entry: the operations-and-functions list of the CloudWatch Logs Insights
-/// query syntax `StartQuery` refers to, which writes `jsonParse(logField)` — one field, whose
-/// JSON text the call parses into an addressable structure.
+/// Empty for a call whose brackets hold nothing and for one the query never closed, whose
+/// opening bracket is the last character there is: the end of the text is then where the
+/// arguments would have started, so there is nothing between the two.
+fn arguments_text(characters: &[char], call: &Call) -> String {
+    let from = call.arguments_at.min(characters.len());
+    let until = call.end.saturating_sub(1).min(characters.len()).max(from);
+    characters[from..until].iter().collect()
+}
+
+/// The EXACT number of arguments the function `name` takes — `None` for a function whose count
+/// is judged by the arguments its signature REQUIRES instead
+/// ([`FUNCTION_REQUIRED_ARGUMENTS`]), which is what a signature with an optional argument has.
+///
+/// Where a count is judged is one rule: at COMPILE time, here, for every function either
+/// catalogue holds, and a call short of an argument states the same sentence whichever
+/// catalogue judged it ([`TOO_FEW_ARGUMENTS_LABEL`]). What the two differ in is the other
+/// direction: an exact count also refuses a call given MORE arguments than the function takes
+/// ([`TOO_MANY_ARGUMENTS_LABEL`]), which a signature whose last argument is optional cannot.
+///
+/// Source: the operations-and-functions list of the CloudWatch Logs Insights query syntax
+/// `StartQuery` refers to, which writes `jsonParse(logField)` — one field, whose JSON text the
+/// call parses into an addressable structure.
 const FUNCTION_ARGUMENT_COUNTS: [(&str, usize); 1] = [(JSON_PARSE, 1)];
 
 /// The function that parses a field's JSON text into an addressable structure, lowercased the
@@ -349,10 +415,108 @@ const UNKNOWN_FUNCTION_PREFIX: &str = "Unrecognized function name: ";
 /// The fixed text a call given FEWER arguments than its function takes is refused with, the
 /// span of the offending command following it. It states which way the call is wrong and
 /// nothing else: neither the name the call used nor how many arguments either side counted.
+///
+/// It is the sentence for every call short of an argument, whether the function takes an exact
+/// number of them ([`FUNCTION_ARGUMENT_COUNTS`]) or requires the ones its signature writes
+/// before any optional one ([`FUNCTION_REQUIRED_ARGUMENTS`]).
 const TOO_FEW_ARGUMENTS_LABEL: &str = "Too Few Arguments";
 
 /// The same for a call given MORE of them than its function takes.
 const TOO_MANY_ARGUMENTS_LABEL: &str = "Too Many Arguments";
+
+/// The PERIOD a date-truncation call was given — its SECOND argument, as the query wrote it —
+/// or `None` for a call to any other function and for one that was given no second argument at
+/// all (which the argument count above judges).
+///
+/// The truncations are the functions that take a span of time beside the timestamp they
+/// truncate: `datefloor(a, p)` and `dateceil(a, p)`. The argument is the second TOP-LEVEL one
+/// ([`top_level_arguments`]), so a truncation whose timestamp is itself a call of several
+/// arguments reads its own period and not part of that call's.
+fn truncation_period(characters: &[char], call: &Call) -> Option<String> {
+    if !TRUNCATION_FUNCTIONS
+        .iter()
+        .any(|function| call.name.eq_ignore_ascii_case(function))
+    {
+        return None;
+    }
+    top_level_arguments(&arguments_text(characters, call))
+        .get(1)
+        .map(|period| period.trim().to_string())
+}
+
+/// The functions that truncate a timestamp to a PERIOD, lowercased the way a call's name is
+/// matched.
+const TRUNCATION_FUNCTIONS: [&str; 2] = ["datefloor", "dateceil"];
+
+/// How many arguments the function `name` REQUIRES — the ones its signature writes before any
+/// optional one — or `None` for a function whose signature requires none.
+///
+/// Source for each entry: the operations-and-functions list of the CloudWatch Logs Insights
+/// query syntax `StartQuery` refers to, which writes every function's signature:
+/// `datefloor(a, p)` and `dateceil(a, p)` take the timestamp AND the period,
+/// `earliest(fieldName)` and the three selections beside it take the one field they select a
+/// value of, `replace(string1, string2, string3)` takes all three, `substr(string1, number1[,
+/// number2])` takes the string and the start index and may take a length, and a trim may take
+/// the characters to remove beside the string.
+///
+/// An AGGREGATION function is not here: `count()` counts the records of the group and takes
+/// none, and the argument of one may be the `*` that stands for the record itself.
+const FUNCTION_REQUIRED_ARGUMENTS: [(&str, usize); 38] = [
+    // General.
+    ("ispresent", 1),
+    ("coalesce", 1),
+    ("unmask", 1),
+    // Non-aggregation `stats` functions.
+    ("earliest", 1),
+    ("latest", 1),
+    ("sortsfirst", 1),
+    ("sortslast", 1),
+    // Strings.
+    ("isempty", 1),
+    ("isblank", 1),
+    ("strlen", 1),
+    ("strcontains", 2),
+    ("lower", 1),
+    ("tolower", 1),
+    ("upper", 1),
+    ("toupper", 1),
+    ("concat", 1),
+    ("replace", 3),
+    ("substr", 2),
+    ("trim", 1),
+    ("ltrim", 1),
+    ("rtrim", 1),
+    // Arithmetic.
+    ("abs", 1),
+    ("ceil", 1),
+    ("floor", 1),
+    ("sqrt", 1),
+    ("log", 1),
+    ("greatest", 1),
+    ("least", 1),
+    // Datetime.
+    ("datefloor", 2),
+    ("dateceil", 2),
+    ("frommillis", 1),
+    ("tomillis", 1),
+    // IP addresses.
+    ("isvalidip", 1),
+    ("isvalidipv4", 1),
+    ("isvalidipv6", 1),
+    ("isipinsubnet", 2),
+    ("isipv4insubnet", 2),
+    ("isipv6insubnet", 2),
+];
+
+/// The entry [`FUNCTION_REQUIRED_ARGUMENTS`] holds for `name`, matched however the call cased
+/// it.
+fn required_argument_count(name: &str) -> Option<usize> {
+    let lowercased = name.to_lowercase();
+    FUNCTION_REQUIRED_ARGUMENTS
+        .iter()
+        .find(|(function, _)| *function == lowercased)
+        .map(|(_, count)| *count)
+}
 
 /// `arguments` with every LITERAL in it blanked out, so a scan over the result reads only
 /// text the query means as an expression.
@@ -468,7 +632,7 @@ mod tests {
     #[test]
     fn a_name_inside_a_literal_is_not_a_call() {
         // (case, command, arguments, whether a call to something unknown is found)
-        let cases: [(&str, &str, &str, bool); 6] = [
+        let cases: [(&str, &str, &str, bool); 9] = [
             ("a glob naming no function", "parse", r#" @message "frobnicate(*)" as x"#, false),
             (
                 "a regular expression with a group",
@@ -485,6 +649,27 @@ mod tests {
             ("a known call beside a literal", "filter", r#" svc = "a(b)" and ispresent(lat)"#, false),
             ("an unknown call", "stats", " bogusfn(ms) as z", true),
             ("a known call", "stats", " count(*) as n by bin(1m)", false),
+            // A call of the language short of an argument its signature requires is a failure
+            // too, whether the argument was left out or written as something the signature does
+            // not admit.
+            (
+                "a date truncation with no period",
+                "fields",
+                " datefloor(@timestamp) as floored",
+                true,
+            ),
+            (
+                "a date truncation whose period is no span of time",
+                "fields",
+                " datefloor(@timestamp, 1x) as floored",
+                true,
+            ),
+            (
+                "a date truncation with its period",
+                "fields",
+                " datefloor(@timestamp, 1h) as floored",
+                false,
+            ),
         ];
         for (case, command, arguments, expected) in cases {
             let found = function_call_failure(command, arguments, 0, (0, arguments.len()));

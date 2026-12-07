@@ -26,6 +26,11 @@
 
 use super::{Budget, Record};
 
+/// The scalar functions an expression calls, and what each one computes over one record.
+mod scalar;
+
+pub use scalar::SCALAR_FUNCTIONS;
+
 /// One value an expression evaluates to.
 ///
 /// A record's fields are text, so text is what most expressions produce; a comparison or an
@@ -46,12 +51,16 @@ pub enum Value {
 
 impl Value {
     /// This value as the text a result field would carry.
+    ///
+    /// A TRUTH VALUE is written as the one or the zero it is: a result field is text
+    /// (`ResultField$value`), and the number a predicate of the query language answers is how
+    /// a row carries one.
     pub fn rendered(&self) -> String {
         match self {
             Self::Null => String::new(),
             Self::Text(text) => text.clone(),
             Self::Number(number) => render_number(*number),
-            Self::Bool(flag) => flag.to_string(),
+            Self::Bool(flag) => render_number(f64::from(u8::from(*flag))),
         }
     }
 
@@ -190,22 +199,6 @@ pub enum BinaryOp {
     Modulo,
 }
 
-/// The scalar functions an expression may call, each over the record it is evaluated
-/// against: the string and arithmetic functions the query languages define for an expression
-/// that is not an aggregate, and the one that reads a field's JSON text as a structure.
-pub const SCALAR_FUNCTIONS: [&str; 10] = [
-    "ispresent",
-    "isempty",
-    "isblank",
-    "strlen",
-    "strcontains",
-    "lower",
-    "upper",
-    "abs",
-    "coalesce",
-    JSON_PARSE,
-];
-
 /// The function that reads the JSON text of its one argument as a STRUCTURE: "jsonParse —
 /// parses a JSON string into an addressable structure". Lowercased, the way a call's name is
 /// matched.
@@ -293,7 +286,7 @@ pub fn evaluate(expression: &Expr, record: &Record, budget: &Budget) -> Value {
             name,
             args,
             wildcard,
-        } => call(name, args, *wildcard, record, budget),
+        } => scalar::call(name, args, *wildcard, record, budget),
     }
 }
 
@@ -413,68 +406,155 @@ pub fn compare(left: &Value, right: &Value) -> Option<std::cmp::Ordering> {
     }
 }
 
-/// The order a SORT drives: [`compare`]'s total order over the values a record carries, with
-/// a value the record does NOT carry ordered after every value it does.
+/// The order a SORT drives: the NATURAL order over the values a record carries
+/// ([`natural_ordering`]), with a value the record does NOT carry ordered after every value it
+/// does.
 ///
 /// Both query surfaces order by this one rule, so a sort of a pipeline and a SQL `ORDER BY`
-/// place the same rows in the same order, and the comparison a sort is driven by is total —
-/// reflexive, antisymmetric and transitive — over everything a caller's data can hold.
+/// place the same rows in the same order, the value a group's `sortsFirst` answers is the
+/// value a sort of that group's values places first, and the comparison a sort is driven by is
+/// total — reflexive, antisymmetric and transitive — over everything a caller's data can
+/// hold.
 pub fn total_ordering(left: &Value, right: &Value) -> std::cmp::Ordering {
     match (matches!(left, Value::Null), matches!(right, Value::Null)) {
         (true, true) => std::cmp::Ordering::Equal,
         (true, false) => std::cmp::Ordering::Greater,
         (false, true) => std::cmp::Ordering::Less,
-        (false, false) => compare(left, right).unwrap_or(std::cmp::Ordering::Equal),
+        (false, false) => natural_ordering(left, right),
     }
 }
 
-/// Evaluate one scalar function call. An aggregate function (`count`, `sum`, …) is NOT
-/// evaluated here: it is computed by the `stats` stage over a whole group of records, so a
-/// call to one outside that stage has nothing to aggregate and answers nothing.
-fn call(name: &str, args: &[Expr], wildcard: bool, record: &Record, budget: &Budget) -> Value {
-    let argument = |index: usize| {
-        args.get(index)
-            .map_or(Value::Null, |expr| evaluate(expr, record, budget))
-    };
-    match name {
-        "ispresent" => Value::Bool(match args.first() {
-            Some(Expr::Field(field)) => record.get(field).is_some(),
-            Some(other) => !matches!(evaluate(other, record, budget), Value::Null),
-            None => false,
-        }),
-        "isempty" | "isblank" => Value::Bool(argument(0).rendered().trim().is_empty()),
-        "strlen" => Value::Number(argument(0).rendered().chars().count() as f64),
-        "strcontains" => Value::Bool(
-            argument(0)
-                .rendered()
-                .contains(argument(1).rendered().as_str()),
-        ),
-        "lower" => Value::Text(argument(0).rendered().to_lowercase()),
-        "upper" => Value::Text(argument(0).rendered().to_uppercase()),
-        "abs" => argument(0)
-            .number()
-            .map_or(Value::Null, |number| Value::Number(number.abs())),
-        "coalesce" => args
-            .iter()
-            .map(|expr| evaluate(expr, record, budget))
-            .find(|value| !matches!(value, Value::Null))
-            .unwrap_or(Value::Null),
-        // "parses a JSON string into an addressable structure": the structure is the value,
-        // written back as the JSON it is, and text that is no JSON parses to nothing. The
-        // members inside it are reached by the paths the defining stage puts on the record,
-        // which is where a structure becomes addressable.
-        JSON_PARSE => parsed_structure(&argument(0).rendered()).map_or(Value::Null, |structure| {
-            Value::Text(super::discovery::rendered_json(&structure))
-        }),
-        // A call this grammar does not define never reaches here: the parse refuses one
-        // ([`is_known_function`]). `count(*)` reaches here only outside a `stats` stage,
-        // where there is no group to count.
-        _ => {
-            let _ = wildcard;
-            Value::Null
+/// The NATURAL ORDER two values stand in — the order a reader reads values in, which is the
+/// order this service's sorts are driven by ([`total_ordering`]) and the order the selection
+/// aggregates that answer the value "sorting first" (or last) in a group are taken under
+/// ([`AggregateFunction::SortsFirst`]):
+///
+/// * two values written as NUMBERS are ordered as numbers, so a sort of a numeric column is
+///   numeric however the numbers are written;
+/// * everything else is ordered as TEXT read in runs ([`natural_text`]), with a value written
+///   as a number standing after every value that is not one.
+///
+/// It is a total order — the two classes are ordered within themselves and against each other
+/// — which is what a sort may be driven by.
+pub fn natural_ordering(left: &Value, right: &Value) -> std::cmp::Ordering {
+    match (left.number(), right.number()) {
+        (Some(left), Some(right)) => left.total_cmp(&right),
+        // The text-before-number tag, then the text read in runs.
+        (left_number, right_number) => right_number
+            .is_none()
+            .cmp(&left_number.is_none())
+            .then_with(|| natural_text(&left.rendered(), &right.rendered())),
+    }
+}
+
+/// Two renderings ordered the way a reader reads them rather than the way their code points
+/// happen to fall: each is walked as alternating RUNS of digits and of everything else, and
+///
+/// * two runs of digits are ordered by the NUMBER each writes, so `item2` stands before
+///   `item10` — which is the whole point of a natural order;
+/// * two runs of anything else are ordered by their text;
+/// * a run of digits stands AFTER a run of anything else;
+/// * a value whose runs are a prefix of the other's stands before it.
+///
+/// The walk is over text each value already holds, so it is bounded by the values' own length
+/// ([`super::MAX_VALUE_BYTES`]).
+fn natural_text(left: &str, right: &str) -> std::cmp::Ordering {
+    let (mut left, mut right) = (runs(left), runs(right));
+    loop {
+        match (left.next(), right.next()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(left), Some(right)) => {
+                let ordering = match (left, right) {
+                    (Run::Digits(left), Run::Digits(right)) => whole_numbers(left, right),
+                    (Run::Text(left), Run::Text(right)) => left.cmp(right),
+                    (Run::Text(_), Run::Digits(_)) => std::cmp::Ordering::Less,
+                    (Run::Digits(_), Run::Text(_)) => std::cmp::Ordering::Greater,
+                };
+                if ordering != std::cmp::Ordering::Equal {
+                    return ordering;
+                }
+            }
         }
     }
 }
+
+/// One run of a rendering, as [`natural_text`] walks it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Run<'a> {
+    /// A run of decimal digits, which stands for the number it writes.
+    Digits(&'a str),
+    /// A run of anything else, which stands for its own text.
+    Text(&'a str),
+}
+
+/// The runs of `text`: its longest alternating pieces of digits and of everything else, in
+/// order.
+fn runs(text: &str) -> impl Iterator<Item = Run<'_>> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        let digits = rest.starts_with(|character: char| character.is_ascii_digit());
+        let end = rest
+            .find(|character: char| character.is_ascii_digit() != digits)
+            .unwrap_or(rest.len());
+        if end == 0 {
+            return None;
+        }
+        let (run, tail) = rest.split_at(end);
+        rest = tail;
+        Some(if digits { Run::Digits(run) } else { Run::Text(run) })
+    })
+}
+
+/// Two runs of digits ordered by the whole number each writes, however long they are and
+/// however many zeros one of them opens with: the digits that MATTER are the ones after the
+/// leading zeros, so the longer run of those is the larger number and two runs of the same
+/// length are ordered digit by digit.
+fn whole_numbers(left: &str, right: &str) -> std::cmp::Ordering {
+    let (left, right) = (left.trim_start_matches('0'), right.trim_start_matches('0'));
+    left.len().cmp(&right.len()).then_with(|| left.cmp(right))
+}
+
+/// The span of time a duration is written as: a number and a unit, as a `bin` command writes
+/// one (`bin(30s)`, `bin(5m)`, `bin(1h)`) and as the period of a date truncation is written
+/// (`datefloor(@timestamp, 1m)`).
+///
+/// The units are the ones a period is written in, each a FIXED span: milliseconds, seconds,
+/// minutes, hours, days and weeks. A unit whose span depends on the calendar (a month, a
+/// quarter, a year) is none of them, and neither is text that is no number and unit at all.
+///
+/// One reading of a period serves both, so a `bin` grouping and a `datefloor` of the same
+/// period cannot bucket an instant differently.
+pub fn duration_ms(text: &str) -> Option<i64> {
+    let trimmed = text.trim();
+    let digits: String = trimmed
+        .chars()
+        .take_while(|character| character.is_ascii_digit() || *character == '.')
+        .collect();
+    let unit = trimmed[digits.len()..].trim().to_lowercase();
+    let count = digits.parse::<f64>().ok()?;
+    let millis = match unit.as_str() {
+        "ms" => 1.0,
+        "s" | "sec" | "secs" | "second" | "seconds" => 1_000.0,
+        // No unit at all is a span in MINUTES, the unit a bin is written in by default.
+        "" | "m" | "min" | "mins" | "minute" | "minutes" => 60_000.0,
+        "h" | "hr" | "hrs" | "hour" | "hours" => 3_600_000.0,
+        "d" | "day" | "days" => 86_400_000.0,
+        "w" | "wk" | "wks" | "week" | "weeks" => 7.0 * 86_400_000.0,
+        _ => return None,
+    };
+    let span = count * millis;
+    // A span is a whole number of milliseconds: one below a millisecond is no span of time,
+    // and one past what a span may be is no duration either — a converting cast would
+    // SATURATE such a number into a width that looks legitimate ([`MAX_SPAN_MS`]).
+    (span >= 1.0 && span <= MAX_SPAN_MS as f64).then_some(span as i64)
+}
+
+/// THE EMULATOR'S OWN CEILING on the span of time a grouping or a date truncation may be
+/// written with: a hundred years of milliseconds, beyond any window a query reads — so what it
+/// rules out is a number that is no duration rather than a period a caller meant.
+pub const MAX_SPAN_MS: i64 = 100 * 365 * 86_400_000;
 
 /// Whether `expression` answers a STRUCTURE — a call to the function that parses a field's
 /// JSON text — so the stage that defines a field from it makes the structure's members
@@ -498,7 +578,9 @@ pub fn parsed_structure(text: &str) -> Option<::serde_json::Value> {
 /// What one aggregate function computes over the values of a group.
 ///
 /// The set is the one both query-language surfaces aggregate with: a `stats` command's
-/// functions and a SQL `SELECT`'s, which name the same computations.
+/// functions and a SQL `SELECT`'s, which name the same computations — the aggregations that
+/// compute a value out of the group's values, and the SELECTIONS that pick one of those values
+/// out of the group ([`Self::Earliest`] and the three beside it).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AggregateFunction {
     /// How many values the group holds — which, over a record's own presence, is how many
@@ -521,6 +603,18 @@ pub enum AggregateFunction {
     Percentile(f64),
     /// How far the group's numbers spread around their mean.
     StandardDeviation,
+    /// The value the group's EARLIEST log event carries: "returns the value of fieldName from
+    /// the log event that has the earliest timestamp", so the value is picked by EVENT TIME
+    /// rather than by the order the events were read in.
+    Earliest,
+    /// The same by the LATEST timestamp.
+    Latest,
+    /// The value of the group that SORTS FIRST — the least under the NATURAL order over the
+    /// group's values ([`natural_ordering`]) — so the value a reader reading the group's
+    /// values in order would come to first is the value this answers.
+    SortsFirst,
+    /// The value that sorts LAST under that same order.
+    SortsLast,
 }
 
 /// The rank a percentile aggregate carries when it is named without one: the MIDDLE of the
@@ -546,6 +640,12 @@ impl AggregateFunction {
             "max" => Some(Self::Maximum),
             "pct" | "percentile" => Some(Self::Percentile(DEFAULT_PERCENTILE_RANK)),
             "stddev" => Some(Self::StandardDeviation),
+            // The non-aggregation `stats` functions, which SELECT one of the group's values
+            // instead of computing a new one.
+            "earliest" => Some(Self::Earliest),
+            "latest" => Some(Self::Latest),
+            "sortsfirst" => Some(Self::SortsFirst),
+            "sortslast" => Some(Self::SortsLast),
             _ => None,
         }
     }
@@ -596,6 +696,18 @@ pub struct Accumulator {
     greatest: Option<Value>,
     /// The distinct values seen, for a `count_distinct`.
     distinct: std::collections::BTreeSet<String>,
+    /// The value the EARLIEST log event seen carried, with that event's own instant — what a
+    /// selection by event time answers, held as one pair because an earliest is the value of
+    /// one event rather than a value computed from many.
+    earliest: Option<(i64, Value)>,
+    /// The same for the LATEST event seen.
+    latest: Option<(i64, Value)>,
+    /// The value that sorts FIRST among those seen, under the natural order
+    /// ([`natural_ordering`]) — which is not the order [`Self::least`] is held under, so it is
+    /// held separately.
+    sorts_first: Option<Value>,
+    /// The value that sorts LAST under that same order.
+    sorts_last: Option<Value>,
     /// The group's numbers IN ORDER, for a percentile: the value standing at a rank is the one
     /// at that position of the ordered values, so they are kept ordered as they arrive.
     ranked: Vec<f64>,
@@ -614,7 +726,17 @@ pub const MAX_RANKED_VALUES: usize = 100_000;
 impl Accumulator {
     /// Take one value into this aggregate, spending the run's budget for anything it has to
     /// remember. `false` once the run is over budget.
-    pub fn add(&mut self, function: AggregateFunction, value: &Value, budget: &Budget) -> bool {
+    ///
+    /// `at` is the instant of the log event the value came from, in epoch milliseconds
+    /// ([`super::event_instant`]) — `None` for a record that carries no instant, which no
+    /// selection by event time can place. It decides nothing for any other aggregate.
+    pub fn add(
+        &mut self,
+        function: AggregateFunction,
+        value: &Value,
+        at: Option<i64>,
+        budget: &Budget,
+    ) -> bool {
         if matches!(value, Value::Null) {
             return !budget.exhausted();
         }
@@ -656,6 +778,45 @@ impl Accumulator {
             }
             self.distinct.insert(rendered);
         }
+        // A selection by EVENT TIME holds the value of the event standing at each end of the
+        // group's time range. A record the query carries no instant for cannot be placed in
+        // that range, so it is left out of the selection the way a record carrying no value is
+        // left out of every function. Two events at one instant are ordered by neither, so the
+        // first of them seen is the one held.
+        if matches!(
+            function,
+            AggregateFunction::Earliest | AggregateFunction::Latest
+        ) {
+            if let Some(at) = at {
+                if self.earliest.as_ref().is_none_or(|(held, _)| at < *held) {
+                    self.earliest = Some((at, value.clone()));
+                }
+                if self.latest.as_ref().is_none_or(|(held, _)| at > *held) {
+                    self.latest = Some((at, value.clone()));
+                }
+            }
+        }
+        // A selection by SORT ORDER holds the value standing at each end of the group's values
+        // in the natural order, which is the order that selection is defined in terms of.
+        if matches!(
+            function,
+            AggregateFunction::SortsFirst | AggregateFunction::SortsLast
+        ) {
+            if self
+                .sorts_first
+                .as_ref()
+                .is_none_or(|held| natural_ordering(value, held) == std::cmp::Ordering::Less)
+            {
+                self.sorts_first = Some(value.clone());
+            }
+            if self
+                .sorts_last
+                .as_ref()
+                .is_none_or(|held| natural_ordering(value, held) == std::cmp::Ordering::Greater)
+            {
+                self.sorts_last = Some(value.clone());
+            }
+        }
         !budget.exhausted()
     }
 
@@ -685,6 +846,19 @@ impl Accumulator {
                 let variance = (self.sum_of_squares / count - mean * mean).max(0.0);
                 Value::Number(variance.sqrt())
             }
+            // The two selections by event time answer the value the event at that end of the
+            // group's time range carried; the two sort selections answer the values standing
+            // at each end of the group's values in the natural order.
+            AggregateFunction::Earliest => self
+                .earliest
+                .as_ref()
+                .map_or(Value::Null, |(_, value)| value.clone()),
+            AggregateFunction::Latest => self
+                .latest
+                .as_ref()
+                .map_or(Value::Null, |(_, value)| value.clone()),
+            AggregateFunction::SortsFirst => self.sorts_first.clone().unwrap_or(Value::Null),
+            AggregateFunction::SortsLast => self.sorts_last.clone().unwrap_or(Value::Null),
         }
     }
 

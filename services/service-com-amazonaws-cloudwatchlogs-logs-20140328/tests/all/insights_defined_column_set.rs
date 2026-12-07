@@ -341,11 +341,12 @@ async fn an_eval_defines_the_results_columns_only_where_it_computed_a_value() {
                  | sort @timestamp"
             ),
             vec![
-                vec![("team", "alpha"), ("present", "true")],
-                vec![("team", "beta"), ("present", "true")],
+                vec![("team", "alpha"), ("present", "1")],
+                vec![("team", "beta"), ("present", "1")],
                 // The expression that answers on EVERY record defines its column on every row;
-                // the one that answered nothing for this record defines none.
-                vec![("present", "false")],
+                // the one that answered nothing for this record defines none. A truth value is
+                // carried as the one or the zero it is, which is how a result field states one.
+                vec![("present", "0")],
             ],
         ),
         (

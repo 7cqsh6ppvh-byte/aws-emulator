@@ -899,16 +899,6 @@ async fn a_query_string_the_service_cannot_run_reports_the_failed_status() {
             "fields @message | diff".to_string(),
         ),
         (
-            "a function the query language defines and this service does not run",
-            "CWLI",
-            "fields substr(@message, 0, 5) as head".to_string(),
-        ),
-        (
-            "a filter calling a function this service does not run",
-            "CWLI",
-            "filter sqrt(duration) > 2".to_string(),
-        ),
-        (
             "a PPL pipeline truncated at a where command",
             "PPL",
             format!("{source} | where"),
@@ -1086,14 +1076,16 @@ async fn a_query_computing_more_than_the_budget_admits_is_abandoned() {
     );
 }
 
-/// A sort orders by one TOTAL order: numbers as numbers, text as text, every number before
-/// every piece of text, and a value the record does not carry after every value it does.
+/// A sort orders by one TOTAL order: two values written as numbers as numbers, everything
+/// else as text read in RUNS — a run of digits by the number it writes, so `item2` stands
+/// before `item10` — with a value written as a number after every value that is not one, and a
+/// value the record does not carry after every value it does.
 ///
-/// The rule matters beyond the order it produces: a comparison that ordered `9` before `10`
-/// as numbers and `"10"` before `"1a"` as text would cycle, and a sort driven by a
-/// comparison that cycles has no defined result.
+/// The rule matters beyond the order it produces: a comparison that ordered two numbers by
+/// their text would cycle (`9` before `10` as numbers, `"10"` before `"1a"` as text), and a
+/// sort driven by a comparison that cycles has no defined result.
 #[tokio::test]
-async fn a_sort_orders_numbers_before_text_and_absent_values_last() {
+async fn a_sort_orders_text_before_numbers_and_absent_values_last() {
     let logs = Logs::new();
     let (_, start_time, end_time) = group_with_events(&logs).await;
     const MIXED_GROUP: &str = "/insights/results-mixed";
@@ -1123,8 +1115,11 @@ async fn a_sort_orders_numbers_before_text_and_absent_values_last() {
     )
     .await;
 
-    let id = start(
+    // The rows are read once the query the clock owes has COMPLETED, polled for rather than
+    // waited out ([`completed_by_polling`]).
+    let answer = completed_by_polling(
         &logs,
+        "ascending",
         &json!({
             "logGroupName": MIXED_GROUP,
             "startTime": start_time,
@@ -1133,25 +1128,24 @@ async fn a_sort_orders_numbers_before_text_and_absent_values_last() {
         }),
     )
     .await;
-    tokio::time::sleep(past_completion()).await;
-    let answer = logs.ok(RESULTS, &json!({"queryId": id})).await;
     let produced = rows(&answer);
     let ordered: Vec<String> = produced.iter().map(|row| value(row, "size")).collect();
     assert_eq!(
         ordered,
         vec![
+            "1a".to_string(),
             "9".to_string(),
             "10".to_string(),
-            "1a".to_string(),
             String::new()
         ],
-        "case ascending: numbers in order, then text, then the event carrying none, got \
+        "case ascending: the text, then the numbers in order, then the event carrying none, got \
          {produced:?}"
     );
 
     // Descending is that same order reversed, so one rule places the rows either way.
-    let id = start(
+    let answer = completed_by_polling(
         &logs,
+        "descending",
         &json!({
             "logGroupName": MIXED_GROUP,
             "startTime": start_time,
@@ -1160,17 +1154,15 @@ async fn a_sort_orders_numbers_before_text_and_absent_values_last() {
         }),
     )
     .await;
-    tokio::time::sleep(past_completion()).await;
-    let answer = logs.ok(RESULTS, &json!({"queryId": id})).await;
     let produced = rows(&answer);
     let ordered: Vec<String> = produced.iter().map(|row| value(row, "size")).collect();
     assert_eq!(
         ordered,
         vec![
             String::new(),
-            "1a".to_string(),
             "10".to_string(),
-            "9".to_string()
+            "9".to_string(),
+            "1a".to_string()
         ],
         "case descending: the same order reversed, got {produced:?}"
     );

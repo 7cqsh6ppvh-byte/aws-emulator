@@ -355,6 +355,16 @@ pub struct Record {
     /// The record's fields. A `BTreeMap` so a stage that enumerates them — a `SELECT *`, a
     /// `fields` command naming none — does so in one stable order.
     pub values: BTreeMap<String, String>,
+    /// The ORIGINAL of this event's message, for an event whose stored value a data protection
+    /// policy masked: `@message` above carries the masked version — "by default, when a user
+    /// views a log event that includes masked data, the sensitive data is replaced by
+    /// asterisks" — and this is what the query language's `unmask` reveals.
+    ///
+    /// Held BESIDE the fields rather than as one of them, because it is no field of the record:
+    /// nothing enumerates it, no column reports it and no expression reads it except the one
+    /// that asks for the original ([`Self::original`]). `None` for an event nothing was masked
+    /// in, whose stored message is already the original.
+    pub unmasked_message: Option<String>,
 }
 
 impl Record {
@@ -363,13 +373,26 @@ impl Record {
         self.values.get(field).map(String::as_str)
     }
 
+    /// The ORIGINAL value of `field` — what `unmask` reveals: the message as it was ingested
+    /// for an event a data protection policy masked, and otherwise the value the record
+    /// carries, there being nothing masked to reveal.
+    pub fn original(&self, field: &str) -> Option<&str> {
+        if field == FIELD_MESSAGE {
+            if let Some(original) = self.unmasked_message.as_deref() {
+                return Some(original);
+            }
+        }
+        self.get(field)
+    }
+
     /// Set `field` to `value`, replacing whatever this record carried under that name.
     pub fn set(&mut self, field: &str, value: impl Into<String>) {
         self.values.insert(field.to_string(), value.into());
     }
 
-    /// How many bytes this record's fields hold, names and values alike: what MATERIALISING it
-    /// costs the scan that read it ([`MAX_MATERIALISED_BYTES`]).
+    /// How many bytes this record's fields hold, names and values alike — plus the original of
+    /// a masked message it carries beside them: what MATERIALISING it costs the scan that read
+    /// it ([`MAX_MATERIALISED_BYTES`]).
     pub fn byte_size(&self) -> usize {
         self.values
             .iter()
@@ -378,6 +401,7 @@ impl Record {
                     .saturating_add(field.len())
                     .saturating_add(value.len())
             })
+            .saturating_add(self.unmasked_message.as_ref().map_or(0, String::len))
     }
 }
 
@@ -757,7 +781,17 @@ fn record_of(
         log_record_pointer(group, stream, timestamp_ms, seq),
     );
     record.set(FIELD_TIMESTAMP, format_timestamp(timestamp_ms));
-    record.set(FIELD_MESSAGE, event.message.clone());
+    // "@message — the raw unparsed log event", de-identified the way every read of an event
+    // reports it: "by default, when a user views a log event that includes masked data, the
+    // sensitive data is replaced by asterisks". The ORIGINAL is carried beside the fields, for
+    // the one expression that reveals it — "users with the logs:Unmask [permission] can also
+    // view unmasked data … by running a CloudWatch Logs Insights query with the unmask query
+    // command" (`PutDataProtectionPolicy`).
+    record.set(FIELD_MESSAGE, event.message_as_read(false));
+    record.unmasked_message = event
+        .masked_message
+        .is_some()
+        .then(|| event.message.clone());
     record.set(FIELD_LOG_STREAM, stream);
     // "@log — a log group identifier … in the form of account-id:log-group-name."
     record.set(FIELD_LOG, format!("{account}:{group}"));
@@ -768,8 +802,17 @@ fn record_of(
     // Logs query" to see a transformed event, and `@message` above keeps the message as it
     // arrived. WHICH fields that version names is the discovery stage's ([`discovery`]), so a
     // query reads exactly the fields `GetLogGroupFields` reports for the same event.
+    //
+    // A masked event's fields are read off the MASKED message, so what a policy de-identified
+    // is de-identified in every field of the record and not only in `@message`; an event a
+    // transformer restructured is read as that structure, which is the version a query reads.
+    let queried = event.queried_message();
+    let read = match &event.masked_message {
+        Some(masked) if queried == event.message => masked.as_str(),
+        _ => queried,
+    };
     let discovered = discovery::discovered_fields(
-        event.queried_message(),
+        read,
         MAX_FIELDS_PER_EVENT.saturating_sub(record.values.len()),
     );
     for (field, value) in discovered {
@@ -797,6 +840,15 @@ pub fn parse_timestamp(rendered: &str) -> Option<i64> {
     ::chrono::NaiveDateTime::parse_from_str(rendered, TIMESTAMP_FORMAT)
         .ok()
         .map(|instant| instant.and_utc().timestamp_millis())
+}
+
+/// The instant the log event behind `record` stands at, in epoch milliseconds — read off the
+/// `@timestamp` the record carries, which is that instant rendered ([`format_timestamp`]).
+///
+/// `None` for a record carrying no instant at all: a GROUP an aggregation produced is no single
+/// log event, and neither is a row a stage built, so nothing places those in time.
+pub fn event_instant(record: &Record) -> Option<i64> {
+    record.get(FIELD_TIMESTAMP).and_then(parse_timestamp)
 }
 
 /// The kind tag a log record pointer carries, so a pointer is told apart from any other

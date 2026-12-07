@@ -1140,7 +1140,10 @@ fn aggregate_rows(
                         Some(expression) => evaluate(evaluation, expression, record, 0),
                     };
                     if let Some(accumulator) = group.accumulators.get_mut(index) {
-                        if !accumulator.add(*function, &value, evaluation.budget) {
+                        // The instant the row's log event stands at, which is what a selection
+                        // by event time places it by.
+                        let at = super::event_instant(record);
+                        if !accumulator.add(*function, &value, at, evaluation.budget) {
                             break;
                         }
                     }

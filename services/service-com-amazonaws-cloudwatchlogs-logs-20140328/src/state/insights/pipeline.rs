@@ -26,8 +26,8 @@
 //!   that key — and `pattern` groups them by the shape of their messages;
 //! * `sort`, `limit`/`head` and `dedup` order, bound and deduplicate what is left;
 //! * `lookup` joins the rows of one of this account's lookup tables onto each record;
-//! * `unmask` reveals nothing further here, because this store holds every event's raw
-//!   message and a query reads those messages as they were ingested.
+//! * `unmask` reveals the ORIGINAL of every record whose message a data protection policy
+//!   masked, which is the version a query reads by default.
 //!
 //! WHAT BOUNDS IT: the records come from a bounded scan ([`super::MAX_SCANNED_EVENTS`]), the
 //! stages are a bounded list (the query string is `@length(0..10000)`), every expression is
@@ -398,12 +398,12 @@ fn apply(
         "dedup" => dedup(rows, arguments, budget),
         LOOKUP => lookup(lookup_tables, rows, arguments, budget),
         // "unmask — Displays all the content of a log event that has masked data": the
-        // records in hand carry every event's message exactly as it was ingested
-        // (`insights::record_of`), so this stage has nothing further to reveal. A data
-        // protection policy's masked rendering is deliberately not applied on this path:
-        // the two event reads that report it are `GetLogEvents` and `FilterLogEvents`
-        // (`crate::state::data_protection`).
-        "unmask" => Ok(()),
+        // records a query reads carry the de-identified message a data protection policy
+        // leaves (`insights::record_of`), and this command reveals the original of every
+        // record in hand — "users with the logs:Unmask [permission] can also view unmasked
+        // data … by running a CloudWatch Logs Insights query with the unmask query command"
+        // (`PutDataProtectionPolicy`). A record nothing was masked in is left as it is.
+        "unmask" => unmask(rows, budget),
         // "diff — Compares the log events in the time range with the events in the previous
         // time range of the same length": the comparison is over a SECOND range this run
         // does not read, so this service cannot run the stage — and a query carrying it is
@@ -777,7 +777,10 @@ fn rename(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), Execu
 ///
 /// The aggregates come first and the grouping follows a `by` clause (`stats count(*) as
 /// total by level, bin(5m)`). The result's columns are the grouped fields and then the
-/// aggregates, each named by its `as` clause or by the text that computes it.
+/// aggregates, each named by its `as` clause or by the text that computes it. An item of the
+/// list may compute over an aggregate rather than being one (`max(ms) - min(ms) as spread`),
+/// which is computed once per group over the values its aggregates answered
+/// ([`substituted_aggregates`]).
 ///
 /// The aggregation is over EVERY record of the scan: a record carrying no value for one of
 /// the grouping keys — a field it does not hold, a `parse` capture whose pattern did not match
@@ -786,16 +789,26 @@ fn rename(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), Execu
 /// than reporting empty text for it.
 fn stats(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), ExecutionFailure> {
     let (aggregate_text, group_text) = split_on_keyword(arguments, BY);
-    let mut aggregates: Vec<(String, Aggregate)> = Vec::new();
+    // The aggregates of the whole command, in the order the items call them, and one item per
+    // thing the command computes.
+    let mut aggregates: Vec<Aggregate> = Vec::new();
+    let mut computed: Vec<(String, Expr)> = Vec::new();
     for item in split_items(&aggregate_text) {
         let (text, alias) = split_alias(&item);
         let expression = expression::parse(&text).map_err(ExecutionFailure::new)?;
-        let aggregate = Aggregate::read(&expression).ok_or_else(|| {
-            ExecutionFailure::new(format!("{text} is not an aggregate of the query language"))
-        })?;
-        aggregates.push((
+        let called = aggregates.len();
+        // An item is an EXPRESSION over aggregates — `count(*)` itself, and equally
+        // `max(toMillis(@timestamp)) - <instant>` — so each aggregate call inside it is read
+        // out and what is left is computed over their values once the group is folded.
+        let over_aggregates = substituted_aggregates(&expression, &mut aggregates)?;
+        if aggregates.len() == called {
+            return Err(ExecutionFailure::new(format!(
+                "{text} is not an aggregate of the query language"
+            )));
+        }
+        computed.push((
             alias.unwrap_or_else(|| reported_name(&expression, &text)),
-            aggregate,
+            over_aggregates,
         ));
     }
     if aggregates.is_empty() {
@@ -862,16 +875,19 @@ fn stats(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), Execut
                 .map(|_| expression::Accumulator::default())
                 .collect()
         });
-        for ((_, aggregate), accumulator) in aggregates.iter().zip(collected.iter_mut()) {
+        // The instant the record stands at, which is what a SELECTION by event time places it
+        // by (`earliest`, `latest`); every other aggregate is computed over the values alone.
+        let at = super::event_instant(record);
+        for (aggregate, accumulator) in aggregates.iter().zip(collected.iter_mut()) {
             let value = aggregate.value_of(record, budget);
-            if !accumulator.add(aggregate.function, &value, budget) {
+            if !accumulator.add(aggregate.function, &value, at, budget) {
                 break;
             }
         }
     }
 
     let mut columns: Vec<String> = groupings.iter().map(|(name, _)| name.clone()).collect();
-    columns.extend(aggregates.iter().map(|(name, _)| name.clone()));
+    columns.extend(computed.iter().map(|(name, _)| name.clone()));
     rows.records = groups
         .into_iter()
         .map(|(key, collected)| {
@@ -885,13 +901,35 @@ fn stats(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), Execut
                     store(&mut record, name, value, budget);
                 }
             }
-            for ((name, aggregate), accumulator) in aggregates.iter().zip(collected.iter()) {
+            // What each aggregate answered for the group, under the field the item's
+            // expression reads it by ([`aggregate_field`]), so an item that computes over an
+            // aggregate's value computes over the value the group actually produced.
+            for (index, (aggregate, accumulator)) in
+                aggregates.iter().zip(collected.iter()).enumerate()
+            {
                 store(
                     &mut record,
-                    name,
+                    &aggregate_field(index),
                     accumulator.answer(aggregate.function).rendered(),
                     budget,
                 );
+            }
+            let values: Vec<(String, String)> = computed
+                .iter()
+                .map(|(name, expression)| {
+                    (
+                        name.clone(),
+                        expression::evaluate(expression, &record, budget).rendered(),
+                    )
+                })
+                .collect();
+            // The aggregates' own values are not columns of the result: only what the command
+            // names is, so the fields they were read by come off the row again.
+            for index in 0..aggregates.len() {
+                record.values.remove(&aggregate_field(index));
+            }
+            for (name, value) in values {
+                store(&mut record, &name, value, budget);
             }
             record
         })
@@ -899,6 +937,78 @@ fn stats(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), Execut
     rows.columns = Some(columns);
     rows.aggregated = true;
     Ok(())
+}
+
+/// `expression` with every aggregate CALL inside it replaced by a reference to the field that
+/// aggregate's value is put under, the aggregates themselves appended to `aggregates`.
+///
+/// This is what lets a `stats` item be an expression rather than one bare call: an aggregate is
+/// computed over the group, and everything written AROUND it — arithmetic, a scalar function, a
+/// comparison — is computed once per group over the values the aggregates answered.
+///
+/// A call to an aggregate the query language names but that cannot be computed as written — one
+/// given no argument to aggregate — is no aggregate of the group, so the stage reports the
+/// execution that produced nothing rather than a row computed without it.
+fn substituted_aggregates(
+    expression: &Expr,
+    aggregates: &mut Vec<Aggregate>,
+) -> Result<Expr, ExecutionFailure> {
+    if let Expr::Call { name, .. } = expression {
+        if expression::AggregateFunction::parse(name).is_some() {
+            let aggregate = Aggregate::read(expression).ok_or_else(|| {
+                ExecutionFailure::new(format!(
+                    "the aggregate {name} is not computed over anything here"
+                ))
+            })?;
+            let field = aggregate_field(aggregates.len());
+            aggregates.push(aggregate);
+            return Ok(Expr::Field(field));
+        }
+    }
+    Ok(match expression {
+        Expr::Unary { op, expr } => Expr::Unary {
+            op: *op,
+            expr: Box::new(substituted_aggregates(expr, aggregates)?),
+        },
+        Expr::Binary { op, left, right } => Expr::Binary {
+            op: *op,
+            left: Box::new(substituted_aggregates(left, aggregates)?),
+            right: Box::new(substituted_aggregates(right, aggregates)?),
+        },
+        Expr::In {
+            expr,
+            list,
+            negated,
+        } => Expr::In {
+            expr: Box::new(substituted_aggregates(expr, aggregates)?),
+            list: list
+                .iter()
+                .map(|item| substituted_aggregates(item, aggregates))
+                .collect::<Result<Vec<Expr>, ExecutionFailure>>()?,
+            negated: *negated,
+        },
+        Expr::Call {
+            name,
+            args,
+            wildcard,
+        } => Expr::Call {
+            name: name.clone(),
+            args: args
+                .iter()
+                .map(|argument| substituted_aggregates(argument, aggregates))
+                .collect::<Result<Vec<Expr>, ExecutionFailure>>()?,
+            wildcard: *wildcard,
+        },
+        other => other.clone(),
+    })
+}
+
+/// The field one aggregate's value is put on a group's row under while the row is being built:
+/// a name of this stage's own, carrying a character no field of a record and no name a query
+/// writes can hold, so it can stand for nothing else. Every one of them is taken off the row
+/// before the row is reported.
+fn aggregate_field(index: usize) -> String {
+    format!("@ aggregate {index}")
 }
 
 /// The keyword that opens the grouping of a `stats` command.
@@ -1278,6 +1388,28 @@ fn anomaly(rows: &mut Rows, budget: &Budget) -> Result<(), ExecutionFailure> {
     Ok(())
 }
 
+/// `unmask`: reveal the ORIGINAL of every record whose message a data protection policy
+/// masked.
+///
+/// "unmask — Displays all the content of a log event that has masked data": the records a
+/// query reads carry the de-identified message such a policy leaves ([`super::Record`]'s own
+/// original beside them), so this command puts each record's original back under `@message`. A
+/// record nothing was masked in already carries its original and is left as it is, which is why
+/// this command changes nothing for a query of log groups no policy covers.
+fn unmask(rows: &mut Rows, budget: &Budget) -> Result<(), ExecutionFailure> {
+    for record in &mut rows.records {
+        // Revealing one record is work the run pays for, as every other per-record walk of a
+        // stage is.
+        if !budget.tick() {
+            break;
+        }
+        if let Some(original) = record.unmasked_message.clone() {
+            store(record, FIELD_MESSAGE, original, budget);
+        }
+    }
+    Ok(())
+}
+
 /// `dedup`: keep the FIRST record carrying each distinct combination of the named fields,
 /// which is what deduplicating by them means over records already in order.
 fn dedup(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), ExecutionFailure> {
@@ -1588,10 +1720,10 @@ impl Grouping {
                 // key rather than the instant the epoch stands at.
                 let timestamp = record.get(field).and_then(super::parse_timestamp)?;
                 // A span names the whole multiple of its width the instant falls in; an
-                // instant no multiple of this width stands below names no span.
-                timestamp
-                    .checked_sub(timestamp.rem_euclid(*width))
-                    .map(super::format_timestamp)
+                // instant no multiple of this width stands below names no span, and a width
+                // that is no positive span of time divides nothing.
+                let past = timestamp.checked_rem_euclid(*width)?;
+                timestamp.checked_sub(past).map(super::format_timestamp)
             }
         }
     }
@@ -1603,36 +1735,12 @@ const BIN: &str = "bin";
 /// The same grouping, as PPL writes it.
 const SPAN: &str = "span";
 
-/// The span of time a duration is written as: a number and a unit, as a `bin` command writes
-/// one (`bin(30s)`, `bin(5m)`, `bin(1h)`).
+/// The span of time a duration is written as, read by the ONE reading of a period this service
+/// has ([`expression::duration_ms`]), so a `bin` grouping and a `datefloor` of the same period
+/// bucket an instant alike.
 fn duration_ms(text: &str) -> Option<i64> {
-    let trimmed = text.trim();
-    let digits: String = trimmed
-        .chars()
-        .take_while(|character| character.is_ascii_digit() || *character == '.')
-        .collect();
-    let unit = trimmed[digits.len()..].trim().to_lowercase();
-    let count = digits.parse::<f64>().ok()?;
-    let millis = match unit.as_str() {
-        "ms" => 1.0,
-        "s" | "sec" | "secs" | "second" | "seconds" => 1_000.0,
-        // No unit at all is a span in MINUTES, the unit a bin is written in by default.
-        "" | "m" | "min" | "mins" | "minute" | "minutes" => 60_000.0,
-        "h" | "hr" | "hrs" | "hour" | "hours" => 3_600_000.0,
-        "d" | "day" | "days" => 86_400_000.0,
-        _ => return None,
-    };
-    let span = count * millis;
-    // A span is a whole number of milliseconds: one below a millisecond is no span of time,
-    // and one past what a span may be is no duration either — a converting cast would
-    // SATURATE such a number into a width that looks legitimate ([`MAX_SPAN_MS`]).
-    (span >= 1.0 && span <= MAX_SPAN_MS as f64).then_some(span as i64)
+    expression::duration_ms(text)
 }
-
-/// THE EMULATOR'S OWN CEILING on the span of time a `bin`/`span` grouping may be written with:
-/// a hundred years of milliseconds, beyond any window a query reads — so what it rules out is
-/// a number that is no duration rather than a grouping a caller meant.
-const MAX_SPAN_MS: i64 = 100 * 365 * 86_400_000;
 
 /// Split a command's argument text on its TOP-LEVEL commas: the separator of a list of
 /// fields, aggregates or sort keys. A comma inside brackets, a quoted string or a
