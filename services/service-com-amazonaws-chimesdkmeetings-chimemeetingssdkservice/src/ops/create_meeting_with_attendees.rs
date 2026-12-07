@@ -367,7 +367,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the call: the modelled `Errors` list reports it, naming the `ExternalUserId`
             // the caller sent, the error code of the modelled exception that refusal
             // corresponds to, and why. The meeting's attendee ceiling was judged over the
-            // whole request above, before this meeting was minted.
+            // whole request above, before this meeting was minted; whether the meeting
+            // this call just created is one whose attendees' capabilities are its to set
+            // at all — it is not, when the call made it a REPLICA of another meeting — is
+            // read by that rule from the meeting as stored.
             match crate::state::admit_attendee(
                 &mut store,
                 &meeting_id,

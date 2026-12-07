@@ -263,12 +263,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The per-item admission rule, stated once for the three operations that
             // create attendees (`crate::state::admit_attendee`): the documented
             // `ExternalUserId` rules (already answered for the whole request above), then
-            // the item's capability set against the MEETING's features, then this
-            // identity's stored attendee, then the ceiling, then the mint. An item the
-            // MEETING refuses does NOT fail the call: the modelled `Errors` list is what
-            // reports it, naming the `ExternalUserId` the caller sent, the error code of
-            // the modelled exception that refusal corresponds to, and why — while the rest
-            // of the batch is served.
+            // the item's capability set — against whether this meeting's attendees'
+            // capabilities are its to set at all, then against the MEETING's features —
+            // then this identity's stored attendee, then the ceiling, then the mint. An
+            // item the MEETING refuses does NOT fail the call: the modelled `Errors` list
+            // is what reports it, naming the `ExternalUserId` the caller sent, the error
+            // code of the modelled exception that refusal corresponds to, and why — while
+            // the rest of the batch is served.
             match crate::state::admit_attendee(
                 &mut store,
                 &input.meeting_id,

@@ -7,10 +7,13 @@
 //!
 //! 1. the documented rules on `ExternalUserId` (its character pattern and the reserved
 //!    prefix) refuse the item;
-//! 2. a capability set the ITEM carries is judged against the MEETING's features, BEFORE
+//! 2. a capability set the ITEM carries is judged against the MEETING — first against
+//!    whether that meeting's attendees' capabilities are its to set at all
+//!    ([`StoredMeeting::capability_write_refusal`]), then against its features — BEFORE
 //!    this identity's stored attendee is resolved, because the refusal is a fact about the
 //!    REQUEST and not about what the meeting already holds ("all API requests that
-//!    include …"); an item carrying none takes the meeting's documented defaults;
+//!    include …"); an item carrying none asks for no capability write and takes the
+//!    meeting's documented defaults;
 //! 3. `ExternalUserId` is an idempotency token, so an identity the meeting already holds
 //!    an attendee for is answered with THAT attendee and nothing is minted — and a set
 //!    this item carried does not replace the one the attendee holds, since changing those
@@ -184,6 +187,11 @@ impl RefusedAttendee {
 /// the meeting it is creating in the same call, from the request that creates it) — never
 /// from the item.
 ///
+/// Whether the meeting's attendees' capability set is the meeting's to write at all is read
+/// HERE, from the stored meeting ([`StoredMeeting::capability_write_refusal`]), rather than
+/// handed in by the caller: that way no creation route can admit a capability set an update
+/// of the same attendee would refuse.
+///
 /// Writes nothing when it refuses: a refused item leaves the meeting exactly as it was.
 pub fn admit_attendee(
     store: &mut ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState,
@@ -203,26 +211,45 @@ pub fn admit_attendee(
         });
     }
 
-    // (2) A capability set the item carries, judged against the meeting's features before
-    // anything about the identity it names is resolved. An item carrying none takes the
-    // documented defaults, which are a fact about the meeting too.
+    // The MEETING the item is to be admitted to, resolved before the item's capability set
+    // is judged: BOTH halves of that judgement are facts about the meeting — whether its
+    // attendees' capability set is this meeting's to write at all, and which sets its
+    // features admit — and an item cannot be judged against a meeting the store does not
+    // hold.
+    let Some(stored) = store.meetings.get(meeting_id) else {
+        return AttendeeAdmission::MeetingAbsent;
+    };
+
+    // (2) A capability set the item CARRIES, judged against the meeting before anything
+    // about the identity it names is resolved. Whether the set may be written at all comes
+    // first — the one verdict every operation that writes an attendee's capability set
+    // reads ([`StoredMeeting::capability_write_refusal`]), so a create cannot install a set
+    // an update may not — and only then is the value judged against the meeting's features.
+    // An item carrying NO set asks for no capability write: it takes the meeting's
+    // documented defaults, which are the meeting's own and not the caller's, so every
+    // meeting admits it.
     let capabilities = match item.capabilities {
-        Some(requested) => match capability_problem(&requested, features) {
-            Some(problem) => {
+        Some(requested) => {
+            if let Some(refusal) = stored.capability_write_refusal() {
                 return AttendeeAdmission::Refused(RefusedAttendee {
                     external_user_id: item.external_user_id,
-                    refusal: AttendeeRefusal::BadRequest(bad_request(problem)),
+                    refusal: AttendeeRefusal::BadRequest(refusal),
                 });
             }
-            None => requested,
-        },
+            match capability_problem(&requested, features) {
+                Some(problem) => {
+                    return AttendeeAdmission::Refused(RefusedAttendee {
+                        external_user_id: item.external_user_id,
+                        refusal: AttendeeRefusal::BadRequest(bad_request(problem)),
+                    });
+                }
+                None => requested,
+            }
+        }
         None => default_capabilities(features),
     };
 
     // (3) The identity's stored attendee, when the meeting already holds one.
-    let Some(stored) = store.meetings.get(meeting_id) else {
-        return AttendeeAdmission::MeetingAbsent;
-    };
     if let Some(existing) = stored.attendee_with_external_user_id(&item.external_user_id) {
         return AttendeeAdmission::Admitted {
             attendee: existing.clone(),

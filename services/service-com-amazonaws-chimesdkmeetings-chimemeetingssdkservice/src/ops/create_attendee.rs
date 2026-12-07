@@ -11,10 +11,12 @@
 //! `AttendeeId` and `JoinToken` — rather than minting a second one; and a value the
 //! documented rules on that member exclude — a character outside its pattern, or the
 //! prefix the model reserves — is refused before anything is resolved
-//! ([`crate::state::external_identifier_refusal`]). A `Capabilities` set the meeting's
-//! `MeetingFeatures` do not admit is refused the same way — before the repeat is answered —
-//! since that refusal is a fact about the request rather than about what the meeting holds
-//! ([`crate::state::capability_problem`]).
+//! ([`crate::state::external_identifier_refusal`]). A `Capabilities` set this meeting's
+//! attendees' capabilities are not the meeting's to hold — a meeting that REPLICATES
+//! another's media ([`crate::state::StoredMeeting::capability_write_refusal`]) — or that
+//! the meeting's `MeetingFeatures` do not admit is refused the same way — before the repeat
+//! is answered — since that refusal is a fact about the request rather than about what the
+//! meeting holds ([`crate::state::capability_problem`]).
 //!
 //! ## Shape of an operation
 //!
@@ -210,13 +212,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The per-item admission rule, stated once for the three operations that create
         // attendees (`crate::state::admit_attendee`): the documented `ExternalUserId`
-        // rules, then this request's capability set against the meeting's features, then
-        // this identity's stored attendee — `ExternalUserId` is an IDEMPOTENCY TOKEN, so a
-        // retried create answers with the attendee, and the `JoinToken`, the first one
-        // minted — then the ceiling, then the mint. This route carries ONE item, so a
-        // refusal fails the whole call instead of being reported in an `Errors` list; the
-        // verdict itself is the one the two batch routes read, so one item gets one answer
-        // whichever of the three it is sent through.
+        // rules, then this request's capability set — against whether this meeting's
+        // attendees' capabilities are its to set at all, then against the meeting's
+        // features — then this identity's stored attendee — `ExternalUserId` is an
+        // IDEMPOTENCY TOKEN, so a retried create answers with the attendee, and the
+        // `JoinToken`, the first one minted — then the ceiling, then the mint. This route
+        // carries ONE item, so a refusal fails the whole call instead of being reported in
+        // an `Errors` list; the verdict itself is the one the two batch routes read, so one
+        // item gets one answer whichever of the three it is sent through.
         let admitted = crate::state::admit_attendee(
             &mut store,
             &input.meeting_id,

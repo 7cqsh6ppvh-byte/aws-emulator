@@ -659,8 +659,13 @@ impl StoredMeeting {
     ///
     /// A replica's attendees take their media from the primary ([`is_replica`]), so the
     /// capability set is not the replica's to write; every operation that writes an
-    /// attendee's capability set reads this one verdict, so a batch cannot set what a
-    /// single-attendee update may not.
+    /// attendee's capability set reads this one verdict — the two update routes, and the
+    /// three creation routes through [`admit_attendee`] — so neither a batch nor a create
+    /// can set what a single-attendee update may not.
+    ///
+    /// A call that supplies NO capability set asks for no such write: it takes the
+    /// meeting's documented defaults ([`default_capabilities`]), which are the meeting's
+    /// own, so this verdict does not refuse it.
     ///
     /// [`is_replica`]: Self::is_replica
     pub fn capability_write_refusal(&self) -> Option<BadRequestException> {
