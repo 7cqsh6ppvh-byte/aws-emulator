@@ -1791,6 +1791,12 @@ pub struct ShellSession {
     /// innermost capture, the diagnostics of the commands inside that compound command reach
     /// it beside their output. `None` while no such command is running.
     errors_into_capture: Option<usize>,
+    /// How many captures are open at the one a SIMPLE command's own redirection of standard
+    /// output opened, where that command's `2>&1` was written BEFORE it: the duplicate then
+    /// points at the stream standard output pointed at then, so a diagnostic written while
+    /// this is set goes to the stream BELOW that capture rather than into it. `None` while no
+    /// such command is running.
+    diagnostics_below_capture: Option<usize>,
     /// For each command substitution being performed, innermost last, what the session's
     /// variable store has to be put back to when it ends: the value it held for each name the
     /// substituted commands touched, before they did. A substitution is a SUBSHELL, and this
@@ -2100,6 +2106,7 @@ impl ShellSession {
             volume: None,
             captures: Vec::new(),
             errors_into_capture: None,
+            diagnostics_below_capture: None,
             substitution_undo: Vec::new(),
             last_substitution_status: None,
             substitutions_left: config.bounds.substitutions,
@@ -2879,8 +2886,13 @@ impl ShellSession {
         let Some((path, append)) = redirections.out.take() else {
             return self.not_performed(REDIRECTION_NOT_PERFORMED, &Redirections::default());
         };
-        // `2>&1`: the diagnostics of the commands inside go to the same file as their output.
-        let errors_too = ::std::mem::take(&mut redirections.error_to_out);
+        // `2>&1`: the diagnostics of the commands inside go to the same file as their output —
+        // where the duplication was written AFTER the redirection that opened that file. One
+        // written before it points at the stream the compound command's caller reads, which is
+        // where those diagnostics then go ([`Redirections::error_to_out_file`]).
+        let duplicated = ::std::mem::take(&mut redirections.error_to_out);
+        let onto_the_file = ::std::mem::take(&mut redirections.error_to_out_file);
+        let errors_too = duplicated && onto_the_file;
         if redirections != Redirections::default() {
             // Another descriptor was redirected beside standard output, which is not a
             // form performed here.
@@ -3642,6 +3654,16 @@ impl ShellSession {
                 ..Capture::default()
             });
         }
+        // A `2>&1` written BEFORE that redirection duplicates the stream standard output
+        // pointed at then — the one this command's caller reads — so its diagnostics stay OUT
+        // of the capture just opened while the output goes to the file
+        // ([`Redirections::error_to_out_file`]). One written after it points at the file, which
+        // is that capture.
+        let outer_diagnostics = ::std::mem::replace(
+            &mut self.diagnostics_below_capture,
+            (redirected.is_some() && redirections.error_to_out && !redirections.error_to_out_file)
+                .then_some(self.captures.len()),
+        );
         // What a transient unit nothing CONNECTED writes goes to the init system's journal
         // rather than to this session's streams ([`TRANSIENT_UNIT_WRAPPER`]), so what the
         // command inside it writes is collected and dropped — which is also what a redirection
@@ -3703,6 +3725,7 @@ impl ShellSession {
                 self.cannot_create(&path);
             }
         }
+        self.diagnostics_below_capture = outer_diagnostics;
         if ::std::mem::replace(&mut self.redirect_failed, outer_refused) {
             // A write the tree would not take did not happen, so the command did not do what
             // it was asked: reported as one that could not be run rather than as one that
@@ -4170,180 +4193,6 @@ impl ShellSession {
         let held = self.variables.get(name).cloned();
         if let Some(undo) = self.substitution_undo.last_mut() {
             undo.entry(name.to_string()).or_insert(held);
-        }
-    }
-
-    /// Write `text` to the program's standard OUTPUT, as one write of a command: to the
-    /// path a redirection names, to the command substitution being captured, or — when
-    /// neither — to what the session keeps for its caller.
-    ///
-    /// `false` is a write that did not happen, which is the failure the command performing
-    /// it reports: a redirection the tree refused, or a capture past
-    /// [`Bounds::substitution_bytes`].
-    fn write_stdout(&mut self, text: &str, redirections: &Redirections) -> bool {
-        if redirections.out_to_error {
-            // `1>&2`: this command's output goes where its diagnostics go.
-            return self.write_error_stream(text, redirections);
-        }
-        self.write_stream(redirections.out.clone(), text)
-    }
-
-    /// Write `text` to the program's standard ERROR, which is where a command reports what
-    /// it could not do.
-    ///
-    /// With a redirection of its own it goes to the file or device that names, and NOT to
-    /// where standard output is going: standard error is not what a command substitution
-    /// captures, and not what a redirection of standard output takes. With none, it reaches
-    /// what the session keeps only for a session given a MACHINE's tree, whose console is
-    /// where a guest's diagnostics are read; for every other session a diagnostic is not part
-    /// of what the program wrote, so nothing keeps it.
-    fn write_stderr(&mut self, text: &str, redirections: &Redirections) -> bool {
-        // Something was said about the command being performed, so the shell does not have to
-        // say anything for it itself ([`Self::said_why`]).
-        self.said_why = true;
-        if redirections.error_to_out {
-            // `2>&1`: this command's diagnostics go where its output goes, so they are what
-            // a redirection takes, what a substitution captures and what the caller reads as
-            // standard output.
-            return self.write_stream(redirections.out.clone(), text);
-        }
-        self.write_error_stream(text, redirections)
-    }
-
-    /// [`Self::write_stderr`]'s write to the ERROR stream itself, with no duplication
-    /// applied: the file or device a redirection of standard error names, and otherwise what
-    /// the session keeps.
-    ///
-    /// The file was already opened by the command carrying that redirection
-    /// ([`Self::run_simple_command`]), so this ADDS to it: the diagnostics one command writes
-    /// are one file's content, in the order it wrote them.
-    fn write_error_stream(&mut self, text: &str, redirections: &Redirections) -> bool {
-        // Something was said about the command being performed ([`Self::said_why`]).
-        self.said_why = true;
-        if let Some((path, append)) = redirections.error.clone() {
-            if !self.write_path(&path, text, append) {
-                self.redirect_failed = true;
-                return false;
-            }
-            return true;
-        }
-        // A COMPOUND command that duplicated standard error onto its own redirected output
-        // takes the diagnostics of the commands inside it ([`Self::run_redirected_compound`]),
-        // so they reach the file that redirection names beside their output.
-        if self.errors_into_capture == Some(self.captures.len()) {
-            return self.write_stream(None, text);
-        }
-        // Kept for the caller that reports the two streams separately ([`Self::errors`]),
-        // and ALSO on the console of a session given a machine's tree, which is where a
-        // guest's diagnostics are read — unless the caller reports the two as members of its
-        // own ([`Self::reporting_both_streams`]), for which they are separate streams.
-        self.keep_error(text);
-        if (self.volume.is_some() || self.console_stream) && !self.separate_errors {
-            self.keep_output(text);
-        }
-        true
-    }
-
-    /// [`Self::write_stdout`]'s and [`Self::write_stderr`]'s one write.
-    fn write_stream(&mut self, target: Option<(String, bool)>, text: &str) -> bool {
-        if let Some((path, append)) = target {
-            if !self.write_path(&path, text, append) {
-                self.redirect_failed = true;
-                return false;
-            }
-            return true;
-        }
-        if let Some(capture) = self.captures.last_mut() {
-            if capture.text.len().saturating_add(text.len()) > capture.limit {
-                capture.overflowed = true;
-                return false;
-            }
-            capture.text.push_str(text);
-            return true;
-        }
-        self.keep_output(text);
-        true
-    }
-
-    /// Keep `text` for the caller, one entry per LINE of it: a console and a log are read
-    /// by the line, so a command that wrote several lines is kept as several.
-    ///
-    /// Nothing is kept for a session whose configuration asks for no output. A line past
-    /// [`OutputLimits::line_bytes`] is truncated on a character boundary, and a line past
-    /// [`OutputLimits::lines`] is not kept at all.
-    fn keep_output(&mut self, text: &str) {
-        let Some(limits) = self.config.output else {
-            return;
-        };
-        if text.is_empty() {
-            // Nothing was written, so there is no line to keep: a command that wrote no
-            // bytes at all is not one that wrote an empty line.
-            return;
-        }
-        // Whether the bytes this write ended with a newline, which the lines below cannot
-        // say ([`Self::output_ended_line`]) — recorded only for a write at least one line of
-        // which is KEPT, so a write the line ceiling drops entirely says nothing about what
-        // the stream holds.
-        let ends_line = text.ends_with('\n');
-        let mut pieces = text.strip_suffix('\n').unwrap_or(text).split('\n');
-        // A write that did NOT end with a line terminator left the stream MID-LINE: a
-        // stream is bytes, and the line it holds is finished only by that terminator — so
-        // the first piece of this write CONTINUES the line the write before it left open
-        // rather than starting another one. That is what a program writing a value with no
-        // terminator (`printf '%s' value`) and the command after it leave on ONE line, and
-        // what a reader of the stream's bytes then sees.
-        if !self.output_ended_line && !self.output.is_empty() {
-            if let Some(piece) = pieces.next() {
-                if let Some(held) = self.output.last_mut() {
-                    held.push_str(piece);
-                    within_line_bytes(held, limits.line_bytes);
-                }
-                self.output_ended_line = ends_line;
-            }
-        }
-        for piece in pieces {
-            if self.output.len() >= limits.lines {
-                return;
-            }
-            let mut line = piece.to_string();
-            within_line_bytes(&mut line, limits.line_bytes);
-            self.output.push(line);
-            self.output_ended_line = ends_line;
-        }
-    }
-
-    /// [`Self::keep_output`] for standard ERROR, into the lines [`Self::errors`] answers
-    /// with and under the same limits.
-    fn keep_error(&mut self, text: &str) {
-        let Some(limits) = self.config.output else {
-            return;
-        };
-        if text.is_empty() {
-            return;
-        }
-        // See [`Self::errors_ended_line`]: recorded only for a write at least one line of
-        // which is KEPT.
-        let ends_line = text.ends_with('\n');
-        let mut pieces = text.strip_suffix('\n').unwrap_or(text).split('\n');
-        // The same reading of a write that left the stream mid-line as [`Self::keep_output`]
-        // takes of standard output: the piece after it continues that line.
-        if !self.errors_ended_line && !self.errors.is_empty() {
-            if let Some(piece) = pieces.next() {
-                if let Some(held) = self.errors.last_mut() {
-                    held.push_str(piece);
-                    within_line_bytes(held, limits.line_bytes);
-                }
-                self.errors_ended_line = ends_line;
-            }
-        }
-        for piece in pieces {
-            if self.errors.len() >= limits.lines {
-                return;
-            }
-            let mut line = piece.to_string();
-            within_line_bytes(&mut line, limits.line_bytes);
-            self.errors.push(line);
-            self.errors_ended_line = ends_line;
         }
     }
 
@@ -4976,3 +4825,7 @@ mod utilities;
 /// named, reading and writing a file of it, and the questions about what it holds — moved out
 /// of this file for the reason above; the paths, the bounds and the failures are unchanged.
 mod tree;
+/// WHERE one command's three standard streams go, as the session performing it writes them —
+/// moved out of this file for the reason above; the targets, the bounds and what is kept for
+/// the caller are unchanged.
+mod streams;

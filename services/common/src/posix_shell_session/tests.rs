@@ -1390,6 +1390,95 @@ fn every_bound_stops_the_work() {
     );
 }
 
+/// RULE: the redirections of one command take effect in the ORDER they were written, so the
+/// duplication of standard error onto standard output (`2>&1`) carries the diagnostics to the
+/// stream standard output pointed at AT THAT POINT. Written BEFORE a redirection of standard
+/// output it leaves them on the stream the command's caller reads — which is how a program
+/// asking for the diagnostics ALONE is written, `CMD 2>&1 > /dev/null` — and written AFTER one
+/// it carries them into the file beside the output.
+///
+/// Why a caller cares: that form is how a script captures WHY a command it ran failed while
+/// throwing the command's own output away. A session that reads the two redirections in the
+/// other order sends the diagnostics to the same place as the output — discarded, or into the
+/// file — so the script captures nothing and a client reading what it reported cannot tell an
+/// authorization refusal from a command that said nothing at all.
+///
+/// The rows differ along what the rule generalises over: the order the two redirections were
+/// written in, what standard output was pointed at (a discarding device, a file of the tree,
+/// nothing at all), the spelling of that redirection (`>` and `1>`), and a later open of
+/// standard error, which replaces the duplication.
+#[test]
+fn a_duplication_carries_the_diagnostics_where_standard_output_pointed_then() {
+    /// The diagnostic the command of every row writes, which is the one it is refused with.
+    const SAID: &str = "cat: /var/lib/absent: No such file or directory";
+    // (case, the program's lines, the lines it wrote)
+    let rows: &[(&str, &[&str], &[&str])] = &[
+        (
+            "the diagnostics captured and the output discarded",
+            &[
+                "ERR=$(cat /var/lib/absent 2>&1 >/dev/null)",
+                "echo \"said[$ERR]\"",
+            ],
+            &["said[cat: /var/lib/absent: No such file or directory]"],
+        ),
+        (
+            "the same, with the descriptor of standard output spelled out",
+            &[
+                "ERR=$(cat /var/lib/absent 2>&1 1>/dev/null)",
+                "echo \"said[$ERR]\"",
+            ],
+            &["said[cat: /var/lib/absent: No such file or directory]"],
+        ),
+        (
+            "the output kept in a file of the tree, which the diagnostics do not reach",
+            &[
+                "ERR=$(cat /var/lib/absent 2>&1 >/var/lib/taken)",
+                "echo \"said[$ERR]\"",
+                "cat /var/lib/taken",
+            ],
+            &["said[cat: /var/lib/absent: No such file or directory]"],
+        ),
+        (
+            "the duplication written AFTER the redirection, which takes both into the file",
+            &[
+                "ERR=$(cat /var/lib/absent >/var/lib/both 2>&1)",
+                "echo \"said[$ERR]\"",
+                "cat /var/lib/both",
+            ],
+            &["said[]", SAID],
+        ),
+        (
+            "no redirection of standard output at all, where the duplication is the capture",
+            &[
+                "ERR=$(cat /var/lib/absent 2>&1)",
+                "echo \"said[$ERR]\"",
+            ],
+            &["said[cat: /var/lib/absent: No such file or directory]"],
+        ),
+        (
+            "a later open of standard error, which replaces the duplication",
+            &[
+                "ERR=$(cat /var/lib/absent 2>&1 2>/var/lib/said)",
+                "echo \"said[$ERR]\"",
+                "cat /var/lib/said",
+            ],
+            &["said[]", SAID],
+        ),
+    ];
+    for (case, program, written) in rows {
+        let mut held = in_volume();
+        for line in *program {
+            held.run(line);
+        }
+        assert_eq!(
+            held.output(),
+            *written,
+            "case {case:?}: expected {written:?}, got {:?}",
+            held.output()
+        );
+    }
+}
+
 /// A session that runs in a tree holding a counter, a sealed identity, a console device
 /// and a null device — the shape of a machine a boot script runs on.
 fn in_volume() -> ShellSession {

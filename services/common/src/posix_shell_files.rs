@@ -1175,6 +1175,15 @@ pub struct Redirections {
     pub input_text: Option<String>,
     /// `2>&1`: this command's diagnostics go where its output goes.
     pub error_to_out: bool,
+    /// Whether that duplication was written while standard output ALREADY went to a file.
+    ///
+    /// "The redirections shall be processed in the order they appear" (POSIX, *Redirection*),
+    /// so `> path 2>&1` duplicates the FILE onto standard error, while `2>&1 > path`
+    /// duplicates what standard output pointed at before that redirection — the stream the
+    /// command's caller reads — and the redirection after it moves the output alone. Which of
+    /// the two was written is the only thing the order decides, so it is recorded here rather
+    /// than kept as a list of redirections.
+    pub error_to_out_file: bool,
     /// `1>&2`: this command's output goes where its diagnostics go.
     pub out_to_error: bool,
 }
@@ -1253,13 +1262,28 @@ impl AppliedRedirect {
     /// ([`Redirections::input_text`]).
     pub fn record(self, redirections: &mut Redirections) {
         match self {
-            Self::Out(path, append) => redirections.out = Some((path, append)),
-            Self::Error(path, append) => redirections.error = Some((path, append)),
+            Self::Out(path, append) => {
+                redirections.out = Some((path, append));
+                // The last open of a descriptor is the one that stands, so this open of
+                // standard output replaces a duplication of it made before this one.
+                redirections.out_to_error = false;
+            }
+            Self::Error(path, append) => {
+                redirections.error = Some((path, append));
+                // ... and the same for standard error.
+                redirections.error_to_out = false;
+                redirections.error_to_out_file = false;
+            }
             Self::Input(path) => {
                 redirections.input = Some(path);
                 redirections.input_text = None;
             }
-            Self::ErrorToOut => redirections.error_to_out = true,
+            Self::ErrorToOut => {
+                redirections.error_to_out = true;
+                // Where standard output points AT THIS POINT is what the duplicate carries
+                // ([`Redirections::error_to_out_file`]).
+                redirections.error_to_out_file = redirections.out.is_some();
+            }
             Self::OutToError => redirections.out_to_error = true,
         }
     }

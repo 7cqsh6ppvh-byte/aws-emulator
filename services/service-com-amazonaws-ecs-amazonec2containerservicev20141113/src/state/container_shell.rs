@@ -3841,10 +3841,17 @@ impl ContainerShell {
     async fn write_stderr(&mut self, text: &str, redirections: &Redirections) -> bool {
         if redirections.error_to_out {
             // `2>&1`: this command's diagnostics go where its output goes, so they are what
-            // a redirection takes and what a substitution captures.
-            return self
-                .write_stream(redirections.out.clone(), text, redirections)
-                .await;
+            // a redirection takes and what a substitution captures. WHERE that is depends on
+            // the order the command's redirections were written in: a duplication written
+            // after a redirection of standard output points at that file, and one written
+            // before it points at the stream standard output pointed at then — what a
+            // substitution captures, or the container's own output
+            // ([`Redirections::error_to_out_file`]).
+            let duplicated = match redirections.error_to_out_file {
+                true => redirections.out.clone(),
+                false => None,
+            };
+            return self.write_stream(duplicated, text, redirections).await;
         }
         self.write_error_stream(text, redirections).await
     }
