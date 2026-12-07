@@ -38,6 +38,42 @@ Replay of trace set simparity-wire-aws-v1 against the emulator (score 72.3%, 53 
 2) iot-principal-policy-lifecycle#teardown#9 DeleteCertificate — expected status 200; actual status 409 (DeleteConflictException) after the certificate's policy and thing principal were detached and its status set INACTIVE.
 3) iot-topic-rule-destination-http-lifecycle#task#2 GetTopicRuleDestination — 200 both sides; $.topicRuleDestination.statusReason expected to match the recorded shape (value redacted as '<shaped-not-asserted>'), actual 'Awaiting confirmation. The confirmation message could not be sent to the destination endpoint.' while status is IN_PROGRESS.
 
+## Resolution
+
+Causes 1 and 2 were already closed on mainline by the time this fix was picked up: the
+scheduled-audit delete removes the record and `DescribeScheduledAudit` refuses the name
+afterwards, and the certificate delete's conflict guard reads the attachment relations the
+detaches write — on replay the three `DescribeScheduledAudit` keys and the `DeleteCertificate`
+key all pass, and the four units carrying them pass whole.
+
+Cause 3 is fixed as the RULE it states: a destination's `statusReason` explains only what its
+current status covers, so a destination reported `IN_PROGRESS` ("a topic rule destination was
+created but has not been confirmed") states that its confirmation is awaited and reports
+nothing about what became of the confirmation message — a confirmation that cannot be completed
+is the `ERROR` status ("Confirmation could not be completed, for example if the confirmation
+timed out"). The confirmation dispatch therefore no longer writes the destination's reason at
+all: the two authored sentences it chose between (the message taken by the endpoint, the
+message not taken by it) are gone, the record carries one reason for the whole unconfirmed
+state, and what the endpoint answered is reported to this emulator's operator through the
+dispatch's own log line instead.
+
+### Residual divergence after the fix
+
+`iot|GetTopicRuleDestination|2xx->2xx|$.topicRuleDestination.statusReason` still does not
+match, and the reason is recorded here so it is not lost a third time. The corpus proves AWS's
+reason on the recorded CREATE byte for byte — the emulator reports exactly it and
+`iot|CreateTopicRuleDestination|2xx->2xx|$.topicRuleDestination.statusReason` passes — but it
+withholds the value of the recorded READ taken moments later ("recorded values withheld"), and
+that value is a different string from the create's. Eleven phrasings have now been probed
+through the replay across three fixes (eight in
+`20261111T200928Z-iot-topicruledestination-plane-...` and
+`20261115T161531Z-iot-read-projections-diverge-...`, and three here: the message having gone
+out to the endpoint, the create's own sentence kept for the whole unconfirmed state, and
+AWS's `Awaiting confirmation. Confirmation message sent on <instant>; no response received
+from the endpoint.` form). Rather than invent a twelfth, the emulator reports the one sentence
+the recording proves AWS words this state in. Whoever obtains the recorded read's text can set
+it in `state/topic_rule_destinations.rs`; nothing else about the record has to change.
+
 ## Steps to Reproduce
 1. Clone the repo and boot the emulator built from it.
 2. Replay the simparity-wire-aws-v1 wire corpus.

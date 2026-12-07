@@ -365,31 +365,6 @@ impl Emulator {
             tokio::time::sleep(POLL_INTERVAL).await;
         }
     }
-
-    /// The destination's `statusReason`, waited for until it is `expected` or the deadline
-    /// passes; answered with the last reason read either way.
-    ///
-    /// The confirmation message goes out AFTER the call that asked for it has answered, so
-    /// the phase the reason reports is reached by the dispatch and not by the call: the
-    /// condition is polled for rather than waited out.
-    async fn reason_within(&self, case: &str, arn: &str, expected: &str) -> Option<String> {
-        let deadline = SystemTime::now() + ARRIVAL_DEADLINE;
-        loop {
-            let read = self.get_destination(arn).await;
-            assert_eq!(
-                read.status, 200,
-                "case {case:?}: GetTopicRuleDestination answered {} {:?}",
-                read.status, read.body
-            );
-            let reason = read.destination()["statusReason"]
-                .as_str()
-                .map(str::to_string);
-            if reason.as_deref() == Some(expected) || SystemTime::now() >= deadline {
-                return reason;
-            }
-            tokio::time::sleep(POLL_INTERVAL).await;
-        }
-    }
 }
 
 /// A SigV4 `Authorization` header whose credential scope names `signing_name`: the scope is
@@ -660,35 +635,24 @@ async fn the_challenge_request_carries_its_token_as_a_query_parameter() {
 // What an unconfirmed destination says about the status it is in
 // ---------------------------------------------------------------------------
 
-/// The reason a destination carries while its confirmation message has NOT gone out yet,
-/// which is the state the create and a requested challenge leave the record in: the
-/// message goes out after the asking call has answered.
+/// The reason a destination awaiting its confirmation carries, which is the whole of what
+/// `IN_PROGRESS` has to explain: the create and a requested challenge leave the record
+/// saying it, and it keeps saying it until the token comes back.
 const AWAITING_CONFIRMATION: &str = "Awaiting confirmation. The confirmation message has not \
                                      been sent to the destination endpoint yet.";
 
-/// The reason it carries once that message HAS gone out to the endpoint and the endpoint
-/// took it: the next phase of the same unconfirmed state, where what is outstanding is the
-/// token coming back.
-const CONFIRMATION_SENT: &str = "Awaiting confirmation. The confirmation message has been \
-                                 sent to the destination endpoint.";
-
-/// The reason it carries when the endpoint did NOT take that message: it answered outside
-/// `2xx`, or nothing answered at the configured URL at all.
-const CONFIRMATION_UNDELIVERED: &str = "Awaiting confirmation. The confirmation message \
-                                        could not be sent to the destination endpoint.";
-
-/// RULE: a destination awaiting its confirmation explains the status it is in by stating
-/// WHICH PHASE of that state it is in — the confirmation message still to go out to its
-/// endpoint, or gone out with the token not back — so the create, which answers before its
-/// own challenge is dispatched, reports the first, and a read once the message has reached
-/// the endpoint reports the second; a destination whose token has come back has nothing
-/// left to explain and reports no reason at all.
+/// RULE: a destination awaiting its confirmation explains the status it is in with the one
+/// sentence that status covers — the confirmation is awaited — and reports nothing about
+/// what became of the confirmation challenge, whose dispatch is this service's own work: the
+/// reason a create answers with is the reason a read reports once the challenge has reached
+/// the endpoint. A destination whose token has come back has nothing left to explain and
+/// reports no reason at all, and a fresh challenge puts the first reason back.
 ///
 /// The rows differ along the endpoint the confirmation URL addresses — a short topic, a
 /// longer one, one carrying punctuation — none of which the reason depends on, and each row
 /// walks the whole trajectory: created, challenged, confirmed, challenged again.
 #[tokio::test]
-async fn an_unconfirmed_destination_states_whether_its_confirmation_message_has_gone_out() {
+async fn an_unconfirmed_destination_states_that_its_confirmation_is_awaited() {
     // (case, the endpoint topic the confirmation URL addresses)
     let rows: [(&str, &str); 3] = [
         ("a single-level endpoint topic", "reason-one"),
@@ -717,17 +681,23 @@ async fn an_unconfirmed_destination_states_whether_its_confirmation_message_has_
         );
 
         // The message then goes out: it is read where the owner of the endpoint reads it,
-        // and the destination's reason reports that phase from then on.
+        // and the record says nothing about that — the reason stands as the create left it.
         let received = emulator.received_within(case, topic).await;
         let token = token_of(case, &received);
+        let read = emulator.get_destination(&arn).await;
         assert_eq!(
-            emulator
-                .reason_within(case, &arn, CONFIRMATION_SENT)
-                .await
-                .as_deref(),
-            Some(CONFIRMATION_SENT),
-            "case {case:?}: expected the reader to state that the confirmation message has \
-             gone out to the endpoint"
+            read.destination()["statusReason"],
+            json!(AWAITING_CONFIRMATION),
+            "case {case:?}: expected the read to state that the confirmation is awaited, \
+             got {:?}",
+            read.destination()
+        );
+        assert_eq!(
+            read.status_value(),
+            DESTINATION_IN_PROGRESS,
+            "case {case:?}: an unconfirmed destination stays {DESTINATION_IN_PROGRESS}, got \
+             {:?}",
+            read.destination()
         );
 
         // Once the token comes back there is nothing left to explain, so no reason is
@@ -763,73 +733,13 @@ async fn an_unconfirmed_destination_states_whether_its_confirmation_message_has_
             fresh_token, token,
             "case {case:?}: a fresh challenge must carry a token of its own"
         );
+        let rechallenged = emulator.get_destination(&arn).await;
         assert_eq!(
-            emulator
-                .reason_within(case, &arn, CONFIRMATION_SENT)
-                .await
-                .as_deref(),
-            Some(CONFIRMATION_SENT),
-            "case {case:?}: expected the re-challenged destination to state that its fresh \
-             confirmation message has gone out"
-        );
-    }
-}
-
-/// RULE: an endpoint that does not take the confirmation message leaves the destination
-/// unconfirmed, and the destination says that about the status it is in: the message was
-/// dispatched to the configured URL and that endpoint did not accept it, so no token can
-/// come back from it.
-///
-/// The rows differ along the way nothing answers at the configured URL — a host this
-/// emulator serves nothing for, and a path a service it does serve does not — so the
-/// phase is asserted on more than one way a dispatch can fail.
-#[tokio::test]
-async fn an_endpoint_that_does_not_take_the_confirmation_message_is_reported() {
-    let emulator = Emulator::new();
-    // (case, the confirmation URL nothing in this emulator answers at)
-    let rows: [(&str, String); 2] = [
-        (
-            "a host this emulator serves nothing for",
-            "https://nothing.example.test/iot-confirm".to_string(),
-        ),
-        (
-            "a path the data plane does not serve",
-            format!("https://iotdata.{REGION}.amazonaws.com/not-a-data-plane-path"),
-        ),
-    ];
-
-    for (case, url) in rows {
-        let created = emulator.create_http_destination(&url).await;
-        assert_eq!(
-            created.status, 200,
-            "case {case:?}: CreateTopicRuleDestination answered {} {:?}",
-            created.status, created.body
-        );
-        let arn = created.arn();
-        assert_eq!(
-            created.destination()["statusReason"],
+            rechallenged.destination()["statusReason"],
             json!(AWAITING_CONFIRMATION),
-            "case {case:?}: expected the create to state that the confirmation message is \
-             still to go out, got {:?}",
-            created.destination()
-        );
-
-        assert_eq!(
-            emulator
-                .reason_within(case, &arn, CONFIRMATION_UNDELIVERED)
-                .await
-                .as_deref(),
-            Some(CONFIRMATION_UNDELIVERED),
-            "case {case:?}: expected the destination to state that its endpoint did not \
-             take the confirmation message"
-        );
-        let read = emulator.get_destination(&arn).await;
-        assert_eq!(
-            read.status_value(),
-            DESTINATION_IN_PROGRESS,
-            "case {case:?}: an unconfirmed destination stays {DESTINATION_IN_PROGRESS}, got \
-             {:?}",
-            read.destination()
+            "case {case:?}: expected the re-challenged destination to state that its \
+             confirmation is awaited again, got {:?}",
+            rechallenged.destination()
         );
     }
 }

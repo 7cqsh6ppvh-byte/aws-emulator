@@ -37,8 +37,8 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_iot_awsiotservice::state::topic_rule_destinations::{
-    CONFIRMATION_SENT_REASON, DESTINATION_CONFIRMATION_MESSAGE_TYPE, DESTINATION_DISABLED,
-    DESTINATION_ENABLED, DESTINATION_IN_PROGRESS,
+    DESTINATION_CONFIRMATION_MESSAGE_TYPE, DESTINATION_DISABLED, DESTINATION_ENABLED,
+    DESTINATION_IN_PROGRESS,
 };
 use service_com_amazonaws_iot_awsiotservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -318,46 +318,6 @@ impl Emulator {
         }
     }
 
-    /// The destination's `statusReason`, read again until it is `expected` or a generous
-    /// deadline passes; answered with the last reason read either way.
-    async fn reason_within(&self, case: &str, arn: &str, expected: &str) -> Option<String> {
-        let deadline = SystemTime::now() + DEADLINE;
-        loop {
-            let read = self.get_destination(arn).await;
-            assert_eq!(
-                read.status, 200,
-                "case {case:?}: GetTopicRuleDestination answered {} {:?}",
-                read.status, read.body
-            );
-            let reason = read.body["topicRuleDestination"]["statusReason"]
-                .as_str()
-                .map(str::to_string);
-            if reason.as_deref() == Some(expected) || SystemTime::now() >= deadline {
-                return reason;
-            }
-            tokio::time::sleep(POLL_INTERVAL).await;
-        }
-    }
-
-    /// Wait until every destination in `arns` has had its confirmation challenge DISPATCHED.
-    ///
-    /// The challenge goes out off the response path of the create that asked for it, and its
-    /// dispatch is what moves the destination to the phase of the unconfirmed state its
-    /// `statusReason` then states, so a case that compares one read with another waits for
-    /// that phase first rather than racing it. The endpoint these cases configure is one this
-    /// emulator serves and answers 200, so the phase reached is the message having been taken.
-    async fn await_challenges(&self, case: &str, arns: &[String]) {
-        for arn in arns {
-            let reason = self.reason_within(case, arn, CONFIRMATION_SENT_REASON).await;
-            assert_eq!(
-                reason.as_deref(),
-                Some(CONFIRMATION_SENT_REASON),
-                "case {case:?}: expected {arn} to report its challenge as taken by the \
-                 endpoint, got {reason:?}"
-            );
-        }
-    }
-
     /// Drive the destination at `arn`, whose endpoint is the topic `topic`, all the way to
     /// `DISABLED`: the token its endpoint received comes back through
     /// `ConfirmTopicRuleDestination`, and the move out of `IN_PROGRESS` the clock then owes is
@@ -448,7 +408,6 @@ async fn the_listing_reports_every_destination_the_account_holds_in_arn_order() 
                     .await,
             );
         }
-        emulator.await_challenges(case, &created).await;
 
         let listed = emulator.list_destinations("").await;
         assert_eq!(
@@ -508,7 +467,6 @@ async fn listing_twice_reports_the_same_destinations() {
                 .await,
         );
     }
-    emulator.await_challenges(case, &created).await;
 
     let first = emulator.list_destinations("").await;
     let second = emulator.list_destinations("").await;
@@ -683,9 +641,6 @@ async fn the_listing_reports_the_status_each_destination_currently_holds() {
         .create_destination(case, &endpoint_url("status-enabled"))
         .await;
 
-    emulator
-        .await_challenges(case, std::slice::from_ref(&unconfirmed))
-        .await;
     emulator
         .confirm_to_disabled(case, &resting, "status-disabled")
         .await;
