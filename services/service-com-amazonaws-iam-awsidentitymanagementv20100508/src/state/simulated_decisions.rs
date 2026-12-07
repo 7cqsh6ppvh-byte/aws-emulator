@@ -908,23 +908,37 @@ fn decide(
     let from_boundary = iam::identity_outcome_prepared(simulated.boundary, &granting);
     let allowed_by_boundary =
         no_boundary || iam::is_allowed(from_boundary.decision, iam::Decision::NotStated);
-    // A deny is EXPLICIT wherever it is written: a boundary that states `Deny` for the
-    // request denies it explicitly, exactly as a statement of the identity-based policies or
-    // of an SCP does, so the decision reported is the explicit deny and not the implicit one
-    // ([`decision_alone`] names the three values a side's own outcome takes). Only a request
-    // no document denies and the boundary does not ALLOW is the implicit deny: it is outside
-    // the ceiling, which states nothing about it.
-    let decision = if !no_boundary && from_boundary.decision == iam::Decision::Denied {
-        DECISION_EXPLICIT_DENY
-    } else if allowed_by_boundary || decision == DECISION_EXPLICIT_DENY {
+    // What the boundary WITHHELD it withheld for good: "a value of false means that either
+    // the requested action is not allowed (implicitly denied) or that the action is
+    // explicitly denied by the permissions boundary. In both of these cases, the action is
+    // not allowed, regardless of the identity-based policy"
+    // (`PermissionsBoundaryDecisionDetail$AllowedByPermissionsBoundary`). So a request the
+    // documents in force would otherwise have allowed, and the ceiling does not, is denied
+    // the way an explicit deny is — no Allow added to the identity-based policies can lift
+    // it — and `explicitDeny` is the value that says so ([`decision_alone`] names the three
+    // a side's own outcome takes); a boundary that states `Deny` for the request denies it
+    // explicitly for the same reason, wherever the identity-based policies stood. Only a
+    // request nothing allowed in the first place, that the boundary merely does not state
+    // either, stays the implicit deny: what is missing there is an Allow, which is what a
+    // caller granting the permission would add.
+    //
+    // So the decision STANDS where the boundary admitted the request, and where nothing allowed
+    // it and the boundary does not state it either; everything else is the ceiling withholding a
+    // request that was otherwise allowed, or denying it outright.
+    let stands = allowed_by_boundary
+        || (decision == DECISION_IMPLICIT_DENY && from_boundary.decision != iam::Decision::Denied);
+    let decision = if stands {
         decision
     } else {
-        DECISION_IMPLICIT_DENY
+        DECISION_EXPLICIT_DENY
     };
 
     // The SCPs of the hierarchy the request named, which cap the account's permissions
     // the way a boundary caps an entity's: an action no level allows is not available to
-    // the account at all, and one a level explicitly denies is denied outright.
+    // the account at all, and one a level explicitly denies is denied outright. What a
+    // hierarchy merely does not allow keeps the label it had, unlike the boundary above:
+    // the detail beside the decision is what reports the hierarchy's own verdict, and
+    // nothing says the simulation relabels a request on its account.
     let no_organization = simulated.organization_levels.is_empty();
     let from_organizations = organization_outcome(simulated.organization_levels, &granting);
     let allowed_by_organizations = from_organizations.decision == iam::Decision::Allowed;
@@ -943,7 +957,10 @@ fn decide(
     // decision are included": the statements that DENIED when the reported decision is
     // the explicit deny, the ones that GRANTED when it is the allow, and none at all for
     // an implicit deny — nothing stated it, including one a permissions boundary or an
-    // SCP caused, where the grant they took away no longer determines the result.
+    // SCP caused, where the grant they took away no longer determines the result. A deny a
+    // ceiling caused — a boundary or an SCP withholding a request the identity-based
+    // policies allowed — names no statement for the same reason: the documents this member
+    // is about are the identity-based and resource-based ones, and none of them denied.
     let contributing = if decision == DECISION_EXPLICIT_DENY {
         Some(iam::Decision::Denied)
     } else if decision == DECISION_ALLOWED {

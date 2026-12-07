@@ -3,17 +3,17 @@
 //! What a permissions boundary's own `Deny` makes a simulated decision, end to end over the
 //! awsQuery wire — `SimulatePrincipalPolicy` and `SimulateCustomPolicy`.
 //!
-//! RULE: a deny is EXPLICIT wherever it is written, so a statement OF the permissions boundary
-//! in force that denies the simulated request is reported as `explicitDeny` — the value
-//! `PolicyEvaluationDecisionType` has for "a statement about the request denied it"
-//! (`smithy_query(query="shape",shape="PolicyEvaluationDecisionType")`) — exactly as a deny in
-//! the identity-based policies is. `implicitDeny` is the other case the boundary causes: the
+//! RULE: a request the permissions boundary in force WITHHELD — one its documents deny, and one
+//! they merely do not allow — is reported as `explicitDeny`, because "in both of these cases,
+//! the action is not allowed, regardless of the identity-based policy"
+//! (`PermissionsBoundaryDecisionDetail$AllowedByPermissionsBoundary`), so no Allow added to the
+//! identity-based policies can lift it; `implicitDeny` is what a MISSING Allow reads as. The
 //! boundary "sets the maximum permissions that the entity can have"
-//! (`SimulatePrincipalPolicy$PermissionsBoundaryPolicyInputList`), so a request it merely does
-//! not state is outside that ceiling and nothing denied it. Either way the boundary withheld
-//! the request, which is what `PermissionsBoundaryDecisionDetail$AllowedByPermissionsBoundary`
-//! reports as `false`; the boundary is no grant, so a request only it allows is still no
-//! better than what the identity-based policies say.
+//! (`SimulatePrincipalPolicy$PermissionsBoundaryPolicyInputList`) and is no grant itself, so a
+//! request only it allows is still no better than what the identity-based policies say — and
+//! one nothing allowed, that the boundary does not state either, is still the implicit deny.
+//! Either way the boundary withheld the request, which is what
+//! `PermissionsBoundaryDecisionDetail$AllowedByPermissionsBoundary` reports as `false`.
 //!
 //! The rows differ along what the rule generalises over: what the boundary says about the
 //! request (allows it, says nothing, denies it literally, denies a wildcard run of actions,
@@ -37,12 +37,16 @@ use crate::user_lifecycle::{call, element, elements, router};
 
 /// The identity-based grant a deployment role carries: every action on every resource, which is
 /// what makes the boundary the only thing that can withhold a request.
-const ALLOWS_EVERYTHING: &str =
+///
+/// `pub(crate)` because the sibling suite that decides the same rule against the ceiling of a
+/// ROLE takes the same documents and the same table shape
+/// (`tests/all/boundary_ceiling_denies_explicitly.rs`).
+pub(crate) const ALLOWS_EVERYTHING: &str =
     r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}"#;
 
 /// Identity-based policies that grant ANOTHER request and state nothing about the ones this
 /// table asks about, for the rows where the boundary alone says anything about the request.
-const GRANTS_SOMETHING_ELSE: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"iam:GetAccountSummary","Resource":"*"}]}"#;
+pub(crate) const GRANTS_SOMETHING_ELSE: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"iam:GetAccountSummary","Resource":"*"}]}"#;
 
 /// A ceiling that admits one action and states nothing about any other.
 const ADMITS_ONE_ACTION: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"iam:ListRoles","Resource":"*"}]}"#;
@@ -63,19 +67,23 @@ const DENIED_OBJECT: &str = "arn:aws:s3:::reports/q1.csv";
 const ADMITTED_OBJECT: &str = "arn:aws:s3:::audit/q1.csv";
 
 /// One row of the decision table.
-struct Case {
-    case: &'static str,
+///
+/// `pub(crate)` with the two helpers below because the sibling suite that decides the same rule
+/// against the ceiling attached to a ROLE builds its rows and reads its answers exactly this way
+/// (`tests/all/boundary_ceiling_denies_explicitly.rs`).
+pub(crate) struct Case {
+    pub(crate) case: &'static str,
     /// The identity-based policies in force on the simulated principal.
-    identity: &'static str,
+    pub(crate) identity: &'static str,
     /// The permissions boundary in force on it.
-    boundary: &'static str,
-    action: &'static str,
+    pub(crate) boundary: &'static str,
+    pub(crate) action: &'static str,
     /// The resource the request names, where the row is about a scoped statement.
-    resource: Option<&'static str>,
+    pub(crate) resource: Option<&'static str>,
     /// The decision the simulation must report.
-    expected: &'static str,
+    pub(crate) expected: &'static str,
     /// What `AllowedByPermissionsBoundary` must report for it.
-    allowed_by_boundary: &'static str,
+    pub(crate) allowed_by_boundary: &'static str,
 }
 
 const CASES: &[Case] = &[
@@ -94,7 +102,7 @@ const CASES: &[Case] = &[
         boundary: ADMITS_ONE_ACTION,
         action: "iam:ListGroups",
         resource: None,
-        expected: IMPLICIT_DENY,
+        expected: EXPLICIT_DENY,
         allowed_by_boundary: "false",
     },
     Case {
@@ -203,12 +211,12 @@ async fn principal(
 }
 
 /// The resources one row's request names, as the simulation helpers take them.
-fn resources(row: &Case) -> Vec<&'static str> {
+pub(crate) fn resources(row: &Case) -> Vec<&'static str> {
     row.resource.into_iter().collect()
 }
 
 /// Assert one answer carries the row's decision and the boundary verdict it must report.
-fn assert_decision(row: &Case, source: &str, status: u16, body: &str) {
+pub(crate) fn assert_decision(row: &Case, source: &str, status: u16, body: &str) {
     let case = row.case;
     assert_eq!(
         status, 200,

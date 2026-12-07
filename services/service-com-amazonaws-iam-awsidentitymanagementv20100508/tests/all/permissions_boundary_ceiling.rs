@@ -30,7 +30,7 @@
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::identity_policy_enforcement::{collection, statement};
-use crate::policy_simulation::{reported, simulate, ALLOWED, IMPLICIT_DENY};
+use crate::policy_simulation::{reported, simulate, ALLOWED, EXPLICIT_DENY};
 use crate::user_lifecycle::{
     account_id, assert_access_denied_message, call, call_signed_by, element, elements, error_code,
     router,
@@ -674,9 +674,10 @@ async fn the_ceiling_in_force_is_the_boundary_attached_now() {
 
 /// RULE: `SimulatePrincipalPolicy` reports the same ceiling the authorizer applies: with
 /// no boundary supplied it simulates the one in force on the entity, reporting
-/// `AllowedByPermissionsBoundary` for it and the implicit deny for an action it withholds;
-/// a boundary supplied in the request is simulated INSTEAD of the attached one; and an
-/// entity carrying none, asked with none, reports no boundary detail at all.
+/// `AllowedByPermissionsBoundary` for it and the explicit deny for an action it withholds
+/// from the ones the identity-based policies grant; a boundary supplied in the request is
+/// simulated INSTEAD of the attached one; and an entity carrying none, asked with none,
+/// reports no boundary detail at all.
 #[tokio::test]
 async fn the_simulation_reports_the_boundary_in_force_on_the_entity() {
     let router = router();
@@ -707,7 +708,7 @@ async fn the_simulation_reports_the_boundary_in_force_on_the_entity() {
         reported(&body),
         vec![
             ("iam:ListUserTags".to_string(), ALLOWED.to_string()),
-            ("iam:ListAccessKeys".to_string(), IMPLICIT_DENY.to_string()),
+            ("iam:ListAccessKeys".to_string(), EXPLICIT_DENY.to_string()),
         ],
         "case {case:?}: expected the attached boundary to cap the second action, got {body}"
     );
@@ -737,7 +738,7 @@ async fn the_simulation_reports_the_boundary_in_force_on_the_entity() {
     assert_eq!(
         reported(&body),
         vec![
-            ("iam:ListUserTags".to_string(), IMPLICIT_DENY.to_string()),
+            ("iam:ListUserTags".to_string(), EXPLICIT_DENY.to_string()),
             ("iam:ListAccessKeys".to_string(), ALLOWED.to_string()),
         ],
         "case {case:?}: expected the supplied boundary to replace the attached one, got {body}"

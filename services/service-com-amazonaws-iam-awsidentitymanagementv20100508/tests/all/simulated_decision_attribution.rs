@@ -526,19 +526,19 @@ const BOUNDED: &[Bounded] = &[
     Bounded {
         case: "a resource outside the boundary, named second",
         resources: &[ALPHA_OBJECT, BETA_OBJECT],
-        decisions: &[ALLOWED, IMPLICIT_DENY],
+        decisions: &[ALLOWED, EXPLICIT_DENY],
         details: &["true", "false"],
     },
     Bounded {
         case: "a resource outside the boundary, named first",
         resources: &[BETA_OBJECT, ALPHA_OBJECT],
-        decisions: &[IMPLICIT_DENY, ALLOWED],
+        decisions: &[EXPLICIT_DENY, ALLOWED],
         details: &["false", "true"],
     },
     Bounded {
         case: "every resource outside the boundary",
         resources: &[BETA_OBJECT],
-        decisions: &[IMPLICIT_DENY],
+        decisions: &[EXPLICIT_DENY],
         details: &["false"],
     },
 ];

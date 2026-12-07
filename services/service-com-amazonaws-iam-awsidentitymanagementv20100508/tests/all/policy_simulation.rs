@@ -468,7 +468,8 @@ async fn a_condition_is_decided_from_the_supplied_context() {
 }
 
 /// RULE: a simulated permissions boundary sets the MAXIMUM permissions: a request it
-/// does not allow is denied even where the identity policies allow it, and the
+/// does not allow is denied even where the identity policies allow it — reported as the
+/// explicit deny, since no Allow can lift what the ceiling withheld — and the
 /// boundary's own verdict is reported.
 #[tokio::test]
 async fn a_simulated_permissions_boundary_bounds_the_decision() {
@@ -485,7 +486,7 @@ async fn a_simulated_permissions_boundary_bounds_the_decision() {
     // Rows: the action the boundary admits, and the one it does not.
     for (action, expected, allowed_by_boundary) in [
         ("iam:ListRoles", ALLOWED, "true"),
-        ("iam:ListGroups", IMPLICIT_DENY, "false"),
+        ("iam:ListGroups", EXPLICIT_DENY, "false"),
     ] {
         let (status, body) = simulate(
             &router,
