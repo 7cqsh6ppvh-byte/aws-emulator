@@ -1226,7 +1226,9 @@ pub const CLUSTER_IN_USE: &str = "Can't perform operation on cluster as it's in 
 
 /// Refuse an operation on a cluster whose status does not admit one, for every call that
 /// ACTS on the cluster and models `ConflictException` — a modification of it
-/// (`UpdateCluster`) and a snapshot taken of it (`CreateClusterSnapshot`).
+/// (`UpdateCluster`), a snapshot taken of it (`CreateClusterSnapshot`) and an opt-in
+/// recorded on one of its pending maintenance actions
+/// (`ApplyPendingMaintenanceAction`).
 ///
 /// An elastic cluster carries out one change at a time and serves such a call only from
 /// its settled available status. A change the service is still applying leaves the cluster

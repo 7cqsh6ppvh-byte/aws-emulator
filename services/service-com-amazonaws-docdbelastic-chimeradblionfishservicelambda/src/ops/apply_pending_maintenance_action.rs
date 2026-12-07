@@ -346,6 +346,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let opt_in = OptIn::parse(&input.opt_in_type, input.apply_on.as_deref())
             .map_err(ApplyPendingMaintenanceActionErrorModeled::ValidationException)?;
 
+        // Then the cluster's own status: recording an opt-in writes to the cluster's
+        // record, so this call acts on it and is served only from its settled available
+        // status. A cluster the service is still building or changing, one that is
+        // stopping, stopped or restarting, cannot take the operation, so the request is
+        // refused with the access conflict this operation models (HTTP 409) and nothing is
+        // recorded on any of its pending actions. The store is locked across the check and
+        // the write below, so of two overlapping calls exactly one is accepted.
+        state::ensure_modifiable(record)
+            .map_err(ApplyPendingMaintenanceActionErrorModeled::ConflictException)?;
+
         // Only an action the service has already scheduled for this cluster can be
         // opted in to. There is no such action for a cluster with nothing pending, so
         // the request is refused and no record is created — the opt-in is recorded on
