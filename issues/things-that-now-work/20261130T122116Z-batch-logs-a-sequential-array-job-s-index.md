@@ -1,3 +1,25 @@
+Issue-Resolution: PARTIAL
+Issue-Resolution-Note: Every FACT this check grades is served, and the suite
+ services/service-com-amazonaws-batch-awsbatchv20160810/tests/all/settled_array_output_converges.rs
+ pins them beside sequential_array_children_run_in_index_order.rs: a size-3 array submitted with
+ dependsOn=[{"type":"SEQUENTIAL"}] onto a 4-vCPU MANAGED/FARGATE queue reaches SUCCEEDED with
+ arrayProperties.statusSummary.SUCCEEDED == 3, ListJobs(arrayJobId=..., jobStatus=<each status>)
+ enumerates exactly <arrayJobId>:0..2, each child reports SUCCEEDED, container.exitCode 0,
+ arrayProperties.index == its own index and its own awslogs stream holding exactly ["BEGIN=i",
+ "END=i"] with $AWS_BATCH_JOB_ARRAY_INDEX expanded, child i's first line is timestamped after
+ child i-1's last, and the whole result is final under repeated reads. The replay key above still
+ times out and the issue's remaining half is OPEN: the check is killed by its 60 s per-check
+ budget, of which 38 s is polling fixed regardless of this emulator (compute environment VALID
+ polled at 5 s, job queue VALID at 3 s, and a log-group convergence gate of three identical reads
+ 10 s apart, spent after everything is already final) plus a 10 s grid on the array's terminal
+ status. The array itself settles in 24 s: three children, each one 500 ms Batch phase span for the
+ dependency release, one for the placement, about 1.5 s of Amazon ECS's own task ladder and 5 s for
+ the container's compressed wait (a third of the `sleep 15` the job definition states). Fitting the
+ check would need the chain under ~10 s, about 3 s per child, which is below Amazon ECS's container
+ work span (3 s, this project's transient span) plus that ladder: only cutting those spans reaches
+ it, and that would make a running task unobservable to a client polling at 5 s and regress
+ 20261127T172359Z-batch-logs-a-container-job-s-running-window.md, whose rule is that the RUNNING
+ window must outlast such a client's sampling window. That trade is not this issue's to make.
 Issue-Severity: HIGH
 Issue-Corpus: simparity-behavioral-aws-v1
 Issue-Corpus-Kind: behavioral

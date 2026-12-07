@@ -60,12 +60,17 @@ const PREFIX: &str = "seqarray";
 /// The reserved variable a child's container reads its own index from. Source: the AWS Batch User
 /// Guide's reserved variables, under `ContainerProperties$environment`'s "This naming convention is
 /// reserved for variables that Batch sets".
-const INDEX_VARIABLE: &str = "AWS_BATCH_JOB_ARRAY_INDEX";
+///
+/// `pub(crate)` here, like the fixture below and the handful of helpers around it, because
+/// `settled_array_output_converges.rs` asserts a further rule about the SAME estate — a Fargate
+/// queue, an execution role and the network its tasks are placed in — and one definition of that
+/// estate is what keeps the two suites from drifting into two readings of it.
+pub(crate) const INDEX_VARIABLE: &str = "AWS_BATCH_JOB_ARRAY_INDEX";
 
 /// `ArrayJobDependency$SEQUENTIAL`, spelled out rather than imported so a wrong constant in the
 /// implementation cannot make this suite pass. Source:
 /// `smithy_query(query="shape",shape="ArrayJobDependency")`.
-const SEQUENTIAL: &str = "SEQUENTIAL";
+pub(crate) const SEQUENTIAL: &str = "SEQUENTIAL";
 
 /// The `JobStatus` values no child of a settled array is in any more. Source:
 /// `smithy_query(query="shape",shape="JobStatus")`.
@@ -77,13 +82,13 @@ const LIVE_STATUSES: &[&str] = &["SUBMITTED", "PENDING", "RUNNABLE", "STARTING",
 /// A `SEQUENTIAL` array settles one child's lifecycle after another — each of them a job plane
 /// transition, an Amazon ECS task and that task's own container run — so this is many times the
 /// spans those really take, and a loaded host delays a row instead of breaking it.
-const SETTLES_WITHIN: Duration = Duration::from_secs(240);
+pub(crate) const SETTLES_WITHIN: Duration = Duration::from_secs(240);
 
 /// How long the setup is given to bring the compute environment and the queue to `VALID`.
 const SETUP_WITHIN: Duration = Duration::from_secs(120);
 
 /// How long one look waits before the next.
-const POLL_INTERVAL: Duration = Duration::from_millis(50);
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// The vCPUs the compute environment offers, which is DELIBERATELY far more than the children of
 /// any row ask for together ([`CHILD_VCPUS`]): what orders a `SEQUENTIAL` array is the dependency,
@@ -148,7 +153,7 @@ fn log_group(row_index: usize) -> String {
 
 /// `containerProperties` running `program` as `role`, delivering its output to `group` through the
 /// `awslogs` driver.
-fn container(program: &str, role: &str, group: &str) -> Value {
+pub(crate) fn container(program: &str, role: &str, group: &str) -> Value {
     json!({
         "image": IMAGE,
         "command": ["sh", "-c", program],
@@ -175,7 +180,7 @@ fn container(program: &str, role: &str, group: &str) -> Value {
 /// The network is built through Amazon EC2's own API — with a way off the VPC, because the fetch of
 /// the image the containers run has to reach the registry that serves it — so every id the
 /// placement names is one that service minted and holds.
-async fn fixture() -> (MultiServiceRouter, String, String) {
+pub(crate) async fn fixture() -> (MultiServiceRouter, String, String) {
     let router = router();
     let vpc = element(
         &ec2(&router, "CreateVpc", &[("CidrBlock", "10.93.0.0/16")]).await,
@@ -315,7 +320,11 @@ async fn described(router: &MultiServiceRouter, job_id: &str) -> Value {
 }
 
 /// Look again until `job_id` reports a terminal `JobStatus`, and answer its detail.
-async fn until_terminal(router: &MultiServiceRouter, case: &str, job_id: &str) -> Value {
+pub(crate) async fn until_terminal(
+    router: &MultiServiceRouter,
+    case: &str,
+    job_id: &str,
+) -> Value {
     let deadline = Instant::now() + SETTLES_WITHIN;
     loop {
         let detail = described(router, job_id).await;
@@ -332,7 +341,7 @@ async fn until_terminal(router: &MultiServiceRouter, case: &str, job_id: &str) -
 }
 
 /// One CloudWatch Logs call that must succeed.
-async fn logs(router: &MultiServiceRouter, operation: &str, body: Value) -> Value {
+pub(crate) async fn logs(router: &MultiServiceRouter, operation: &str, body: Value) -> Value {
     rpc(router, "logs", "Logs_20140328", operation, body).await
 }
 
