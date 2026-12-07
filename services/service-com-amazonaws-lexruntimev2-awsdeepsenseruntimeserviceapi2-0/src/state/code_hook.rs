@@ -103,6 +103,16 @@ pub const DIALOG_ACTION_DELEGATE: &str = "Delegate";
 /// so 30 seconds is the wait Amazon Lex V2 states for a code hook.
 pub const CODE_HOOK_DEADLINE: Duration = Duration::from_secs(30);
 
+/// The reserved attribute a client bounds ONE code-hook invocation with, as a
+/// whole number of milliseconds.
+///
+/// "The namespace `x-amz-lex:` is reserved for special attributes"
+/// (`RecognizeTextRequest$requestAttributes`), and this is the special attribute
+/// that says how long Amazon Lex V2 waits for the function: a hook that has not
+/// answered by then is abandoned and the turn takes the path the bot authored
+/// for a timeout ([`invocation_budget`]).
+pub const CODE_HOOK_TIMEOUT_ATTRIBUTE: &str = "x-amz-lex:codehook-timeout-ms";
+
 /// The `aws.api#service$arnNamespace` a function ARN carries, which is what
 /// [`::service_common::arn::region_of`] matches that ARN against.
 const LAMBDA_ARN_NAMESPACE: &str = "lambda";
@@ -486,9 +496,12 @@ async fn run_hook_passes<Eng: Send + Sync + 'static>(
     let step_label = step
         .as_ref()
         .and_then(|step| step.invocation_label.as_deref());
+    // How long THIS turn gives one invocation to answer, which the conversation
+    // may have bounded ([`invocation_budget`]).
+    let budget = invocation_budget(&turn);
     let mut taken_at = None;
     if step_invokes {
-        let reply = invoke_code_hook(
+        let answered = invoke_code_hook(
             ctx,
             &hook,
             INVOCATION_SOURCE_DIALOG_CODE_HOOK,
@@ -497,8 +510,20 @@ async fn run_hook_passes<Eng: Send + Sync + 'static>(
             input,
             response_content_type,
             request_attributes,
+            budget,
         )
         .await?;
+        let HookAnswer::Replied(reply) = answered else {
+            // Nothing came back inside the budget: the dialog pass is abandoned,
+            // so the intent fails and what the STEP authored for a timeout is
+            // what the turn says. No later pass is taken — a fulfilment is owed
+            // by a dialog that reached it, and this one did not.
+            let played = step
+                .as_ref()
+                .map(super::bot_model::CodeHookStep::timed_out_messages)
+                .unwrap_or_default();
+            return Ok((record_timed_out(store, key, now, played, turn), step));
+        };
         // What the reply names has to be a dialog of the BUILT LOCALE: a slot it
         // elicits has to be one the intent declares
         // ([`super::code_hook_reply::check_declared_slots`]). Checked before the
@@ -529,7 +554,7 @@ async fn run_hook_passes<Eng: Send + Sync + 'static>(
     // `ReadyForFulfillment` states, whether the dialog engine decided it or the
     // dialog pass above left it there.
     if fulfillment_hook && ready_for_fulfillment(&turn) {
-        let reply = invoke_code_hook(
+        let answered = invoke_code_hook(
             ctx,
             &hook,
             INVOCATION_SOURCE_FULFILLMENT_CODE_HOOK,
@@ -540,12 +565,90 @@ async fn run_hook_passes<Eng: Send + Sync + 'static>(
             input,
             response_content_type,
             request_attributes,
+            budget,
         )
         .await?;
+        let HookAnswer::Replied(reply) = answered else {
+            // The fulfilment nothing came back from: the intent failed, and the
+            // response the intent authored for a fulfilment that timed out is
+            // what the turn says.
+            let played = intent.fulfillment_timeout_messages();
+            return Ok((record_timed_out(store, key, now, played, turn), taken_at));
+        };
         super::code_hook_reply::check_declared_slots(model, &reply, turn_intent(&turn))?;
         turn = record_reply(store, key, now, model, &reply, turn);
     }
     Ok((turn, taken_at))
+}
+
+/// How long THIS turn gives one code-hook invocation to answer.
+///
+/// The reserved [`CODE_HOOK_TIMEOUT_ATTRIBUTE`] is what a client bounds the wait
+/// with, read off the SESSION attributes the conversation carries: "the namespace
+/// `x-amz-lex:` is reserved for special attributes" is a namespace a
+/// `requestAttributes` map may not name at all
+/// ([`crate::state::check_request_attributes`] refuses one that does), so a
+/// client states this one for the conversation. A value that is no whole number
+/// of milliseconds, or that is nought, bounds nothing, and none of them lengthens
+/// the wait past [`CODE_HOOK_DEADLINE`], the budget Amazon Lex V2 states for a
+/// code hook.
+fn invocation_budget(turn: &Turn) -> Duration {
+    turn.session_state
+        .session_attributes
+        .as_ref()
+        .and_then(|attributes| attributes.get(CODE_HOOK_TIMEOUT_ATTRIBUTE))
+        .and_then(|stated| stated.trim().parse::<u64>().ok())
+        .filter(|milliseconds| *milliseconds > 0)
+        .map_or(CODE_HOOK_DEADLINE, |milliseconds| {
+            Duration::from_millis(milliseconds).min(CODE_HOOK_DEADLINE)
+        })
+}
+
+/// Record a code-hook invocation that did not answer inside the budget the turn
+/// allowed it, and report the turn as it now stands.
+///
+/// "Failed — the bot failed to fulfill the intent" (`Intent$state`): nothing came
+/// back to carry the dialog on, so the intent fails and the dialog CLOSES —
+/// "there will not be a response from the user" (`DialogAction$type`), since a
+/// function that never answered asked for no next step and the engine's own
+/// proposal was the one it was being asked about. What the bot authored for that
+/// outcome is what the turn says; a step that authored nothing leaves the turn
+/// with what it already had to say.
+fn record_timed_out(
+    store: &::engine::ServiceState<RuntimeState>,
+    key: &SessionKey,
+    now: SystemTime,
+    played: Vec<Message>,
+    turn: Turn,
+) -> Turn {
+    let mut store = store.lock();
+    let Some(session) = store.sessions.get_mut(key) else {
+        return turn;
+    };
+    let mut slots = HashMap::new();
+    if let Some(intent) = session.session_state.intent.as_mut() {
+        intent.state = Some(nlu::INTENT_STATE_FAILED.to_string());
+        slots = intent.slots.clone().unwrap_or_default();
+    }
+    session.session_state.dialog_action = Some(crate::ops::types::DialogAction {
+        r#type: super::DIALOG_ACTION_CLOSE.to_string(),
+        ..crate::ops::types::DialogAction::default()
+    });
+    session.elicitation = None;
+    if !played.is_empty() {
+        // Rule 7 ([`nlu::rendered`]): these are the BOT AUTHOR's words, so a
+        // `{SlotName}` in them stands for the value the dialog holds for it.
+        session.messages = nlu::rendered(&played, &slots);
+    }
+    Turn {
+        session_id: session.session_id.clone(),
+        session_state: session.visible_session_state(now),
+        messages: session.messages.clone(),
+        interpretations: turn.interpretations,
+        elicitation: None,
+        asked: turn.asked,
+        opened_intent: turn.opened_intent,
+    }
 }
 
 /// The name of the intent the turn is on, where it is on one: the dialog a
@@ -887,8 +990,20 @@ fn authored_arity(model: &BotLocaleModel, intent: Intent) -> Intent {
     }
 }
 
+/// What one code-hook invocation came back with.
+///
+/// A function that did not answer inside the budget the turn allowed it is
+/// ABANDONED rather than refused: Amazon Lex V2 "returns the timeout message"
+/// for a hook that does not answer in time (`RecognizeText`'s own
+/// documentation), so the turn goes on down the path the bot authored for that
+/// outcome and the caller is answered.
+enum HookAnswer {
+    Replied(Box<CodeHookReply>),
+    TimedOut,
+}
+
 /// Invoke `hook`'s function with the event for `invocation_source` and read the
-/// reply it answered with.
+/// reply it answered with, within `budget`.
 ///
 /// The invocation is AUTHORIZED first: Amazon Lex V2 invokes the function as its
 /// own service principal on behalf of the addressed alias, so the function's own
@@ -905,7 +1020,8 @@ async fn invoke_code_hook(
     input: TurnInput<'_>,
     response_content_type: &str,
     request_attributes: Option<&HashMap<String, String>>,
-) -> Result<CodeHookReply, CodeHookFailed> {
+    budget: Duration,
+) -> Result<HookAnswer, CodeHookFailed> {
     if let Some(refusal) =
         super::code_hook_grant::invocation_refused(ctx, hook, &request_region(ctx)).await
     {
@@ -932,15 +1048,12 @@ async fn invoke_code_hook(
                 .map_err(|error| event_not_written("the event", &error.to_string()))?,
         ))
         .send();
-    let answered = match ::tokio::time::timeout(CODE_HOOK_DEADLINE, call).await {
+    let answered = match ::tokio::time::timeout(budget, call).await {
         Ok(answered) => answered,
-        Err(_elapsed) => {
-            return Err(CodeHookFailed::NotAnswered(format!(
-                "The Lambda function {} did not answer within {} seconds.",
-                hook.lambda_arn,
-                CODE_HOOK_DEADLINE.as_secs()
-            )))
-        }
+        // The budget is up and nothing has come back: the invocation is
+        // abandoned, and the turn takes the path the bot authored for a hook
+        // that did not answer in time.
+        Err(_elapsed) => return Ok(HookAnswer::TimedOut),
     };
     let output = answered.map_err(|error| {
         use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
@@ -967,7 +1080,7 @@ async fn invoke_code_hook(
         .payload
         .map(::aws_sdk_lambda::primitives::Blob::into_inner)
         .unwrap_or_default();
-    read_reply(&payload)
+    read_reply(&payload).map(|reply| HookAnswer::Replied(Box::new(reply)))
 }
 
 /// The event one pass hands the function: what the turn is, which bot and alias
@@ -1013,9 +1126,8 @@ fn code_hook_event(
             "localeId": hook.locale_id,
             "version": hook.bot_version,
         },
-        "interpretations": list_json("interpretations", &turn.interpretations)?,
+        "interpretations": event_interpretations("interpretations", &turn.interpretations)?,
         "sessionState": session_state.clone(),
-        "requestAttributes": request_attributes.cloned().unwrap_or_default(),
         // What the input was HEARD as, which a function ranks or audits: a turn
         // whose input is text was heard as exactly what was typed, so there is
         // one transcription and it is certain, and a turn whose input was speech
@@ -1029,6 +1141,15 @@ fn code_hook_event(
             "resolvedSlots": resolved_slots(&session_state),
         }],
     });
+    // "Request-specific information passed between the client application and
+    // Amazon Lex V2" (`RecognizeTextRequest$requestAttributes`), which the
+    // caller may send none of: the member is an optional map, so a request that
+    // carried no attributes hands the function NO such member at all rather than
+    // an empty map — a handler asking whether the key is there is asking whether
+    // the client sent any.
+    if let Some(attributes) = request_attributes.filter(|attributes| !attributes.is_empty()) {
+        event["requestAttributes"] = json!(attributes);
+    }
     if invocation_source == INVOCATION_SOURCE_DIALOG_CODE_HOOK {
         // The dialog pass is asked about the step the dialog engine PROPOSES to
         // take next, which is the one this turn reached — the function sees the
@@ -1109,6 +1230,31 @@ pub(crate) fn list_json<T: SerializableStruct>(
         .map_err(|error| event_not_written(member, &error.to_string()))
 }
 
+/// The interpretations of the turn as the EVENT carries them, which differ from
+/// the ones the RESPONSE reports in one member: `nluConfidence`.
+///
+/// The modelled `Interpretation$nluConfidence` targets `ConfidenceScore`, "a
+/// score that indicates how confident Amazon Lex V2 is that an intent satisfies
+/// the user's intent", a structure whose one member is the `score` double
+/// — that is the API's shape, and what a turn is answered with. The event hands
+/// a function the SCORE ITSELF, a plain number between 0 and 1, which is what a
+/// handler comparing it against a threshold reads. Written from the one
+/// serialization of the member ([`list_json`]) and then flattened, so the event
+/// and the response cannot report two different readings of the same
+/// interpretation.
+pub(crate) fn event_interpretations<T: SerializableStruct>(
+    member: &str,
+    elements: &[T],
+) -> Result<Value, CodeHookFailed> {
+    let mut written = list_json(member, elements)?;
+    for interpretation in written.as_array_mut().into_iter().flatten() {
+        if let Some(score) = interpretation.pointer("/nluConfidence/score").cloned() {
+            interpretation["nluConfidence"] = score;
+        }
+    }
+    Ok(written)
+}
+
 /// The step the dialog engine PROPOSES the turn takes next, as the dialog pass
 /// of a code hook is shown it, or `None` for a turn that proposes none.
 ///
@@ -1180,7 +1326,15 @@ fn read_reply(payload: &[u8]) -> Result<CodeHookReply, CodeHookFailed> {
     };
     let session_state = match members.get("sessionState") {
         None | Some(Value::Null) => None,
-        Some(value) => Some(read_struct::<SessionState>("sessionState", value)?),
+        Some(value) => {
+            // What the shapes of the reply REQUIRE before they can be read into
+            // at all: a required property the reply left out is refused as the
+            // builder that was not given it says so, rather than as the reader's
+            // own account of a member it could not deserialize
+            // ([`super::code_hook_reply::check_intent_properties`]).
+            super::code_hook_reply::check_intent_properties(value)?;
+            Some(read_struct::<SessionState>("sessionState", value)?)
+        }
     };
     let messages = match members.get("messages") {
         None | Some(Value::Null) => None,
@@ -1360,6 +1514,7 @@ mod tests {
             invocation_label: label.map(str::to_string),
             success_messages: Vec::new(),
             failure_messages: Vec::new(),
+            timeout_messages: Vec::new(),
         }
     }
 

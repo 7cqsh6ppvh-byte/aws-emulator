@@ -260,6 +260,21 @@ impl ModelIntent {
         }
     }
 
+    /// The messages the intent's `postFulfillmentStatusSpecification` plays for a
+    /// fulfilment function that did not answer inside the budget the turn allowed
+    /// it: its own `timeoutResponse`, or the response authored for a failure where
+    /// the intent authored no timeout one — a fulfilment nothing came back from is
+    /// a fulfilment that failed.
+    pub fn fulfillment_timeout_messages(&self) -> Vec<Message> {
+        let Some(fulfillment) = self.fulfillment.as_ref() else {
+            return Vec::new();
+        };
+        if fulfillment.timeout_messages.is_empty() {
+            return fulfillment.failure_messages.clone();
+        }
+        fulfillment.timeout_messages.clone()
+    }
+
     /// Does the BOT complete this intent itself, rather than leaving its
     /// fulfilment to its caller?
     ///
@@ -426,6 +441,11 @@ pub struct ModelFulfillment {
     pub success_messages: Vec<Message>,
     /// The messages its `failureResponse` plays when the fulfilment failed.
     pub failure_messages: Vec<Message>,
+    /// The messages its `timeoutResponse` plays when the function the fulfilment
+    /// was handed to did not answer inside the budget the turn allowed it
+    /// ([`crate::state::code_hook`]); empty when none is authored, and then the
+    /// failure response is what such a turn says.
+    pub timeout_messages: Vec<Message>,
 }
 
 /// What the bot authored for the code hook of ONE step of the dialog.
@@ -448,6 +468,10 @@ pub struct CodeHookStep {
     /// The messages its `failureResponse` plays when that run left the intent
     /// failed. See [`CodeHookStep::success_messages`].
     pub failure_messages: Vec<Message>,
+    /// The messages its `timeoutResponse` plays when the function did not answer
+    /// inside the budget the turn allowed it. See
+    /// [`ModelFulfillment::timeout_messages`].
+    pub timeout_messages: Vec<Message>,
 }
 
 impl CodeHookStep {
@@ -460,6 +484,7 @@ impl CodeHookStep {
             invocation_label,
             success_messages: Vec::new(),
             failure_messages: Vec::new(),
+            timeout_messages: Vec::new(),
         }
     }
 
@@ -474,6 +499,17 @@ impl CodeHookStep {
             Some(INTENT_STATE_FAILED) => self.failure_messages.clone(),
             _ => Vec::new(),
         }
+    }
+
+    /// The messages this step plays for a function that did not answer inside
+    /// the budget the turn allowed it: its own `timeoutResponse`, or the response
+    /// it authored for a failure where it authored no timeout one — a run nothing
+    /// came back from is a step that failed.
+    pub fn timed_out_messages(&self) -> Vec<Message> {
+        if self.timeout_messages.is_empty() {
+            return self.failure_messages.clone();
+        }
+        self.timeout_messages.clone()
     }
 }
 
@@ -496,6 +532,11 @@ fn dialog_code_hook_step(hook: &authored::DialogCodeHookInvocationSetting) -> Co
             .unwrap_or_default(),
         failure_messages: specification
             .failure_response
+            .as_ref()
+            .map(|response| response_messages(&response.message_groups))
+            .unwrap_or_default(),
+        timeout_messages: specification
+            .timeout_response
             .as_ref()
             .map(|response| response_messages(&response.message_groups))
             .unwrap_or_default(),
@@ -810,27 +851,29 @@ pub fn built_locale<Eng: Send + Sync + 'static>(
     let mut control_plane = control_plane.lock();
 
     let bot_version = servable_version(&mut control_plane, bot_id, bot_alias_id, locale_id)?;
+    // WHAT THE BUILD LEFT BEHIND, which is what a turn is served against: the
+    // locale as `BuildBotLocale` captured it ([`lexmodels::state::BuiltBotLocale`]),
+    // not the authoring records the control plane holds now — "builds a bot, its
+    // intents, and its slot types for a specific locale", so an intent, slot or
+    // locale setting written since that build is a draft no conversation reaches
+    // until the locale is built again.
+    let built = control_plane
+        .built_bot_locale(bot_id, &bot_version, locale_id)
+        .ok_or(LocaleUnavailable::LocaleNotServable)?;
+    drop(control_plane);
     // What the locale itself was built with: its confidence threshold, and the
     // voice it speaks in — a locale with no `voiceSettings` has no voice, which
     // is what a request for a spoken answer is answered against
-    // ([`crate::state::speech`]). Both are copied out before anything else is
-    // read, so the settling read's borrow ends here.
-    let (nlu_intent_confidence_threshold, voice) = {
-        let built = control_plane
-            .settled_bot_locale(bot_id, &bot_version, locale_id)
-            .ok_or(LocaleUnavailable::LocaleNotServable)?;
-        let voice = built.voice_settings.as_ref().map(|settings| LocaleVoice {
-            voice_id: settings.voice_id.clone(),
-            engine: settings.engine.clone(),
-        });
-        (built.nlu_intent_confidence_threshold, voice)
-    };
+    // ([`crate::state::speech`]).
+    let nlu_intent_confidence_threshold = built.nlu_intent_confidence_threshold;
+    let voice = built.voice_settings.as_ref().map(|settings| LocaleVoice {
+        voice_id: settings.voice_id.clone(),
+        engine: settings.engine.clone(),
+    });
 
     // The locale's intents, in the order it acquired them, so what a turn
     // reports does not depend on how the store happens to hold its records.
-    let mut authored_intents: Vec<&lexmodels::state::Intent> = control_plane
-        .intents_in_locale(bot_id, &bot_version, locale_id)
-        .collect();
+    let mut authored_intents: Vec<&lexmodels::state::Intent> = built.intents.iter().collect();
     authored_intents.sort_by(|left, right| {
         left.creation_date_time
             .cmp(&right.creation_date_time)
@@ -856,7 +899,7 @@ pub fn built_locale<Eng: Send + Sync + 'static>(
                         .map(|utterance| (*utterance).to_string()),
                 )
                 .collect(),
-            slots: elicitation_order(&control_plane, intent, bot_id, &bot_version, locale_id),
+            slots: elicitation_order(&built, intent),
             confirmation: intent
                 .intent_confirmation_setting
                 .as_ref()
@@ -922,6 +965,12 @@ pub fn built_locale<Eng: Send + Sync + 'static>(
                         .post_fulfillment_status_specification
                         .as_ref()
                         .and_then(|specification| specification.failure_response.as_ref())
+                        .map(|response| response_messages(&response.message_groups))
+                        .unwrap_or_default(),
+                    timeout_messages: hook
+                        .post_fulfillment_status_specification
+                        .as_ref()
+                        .and_then(|specification| specification.timeout_response.as_ref())
                         .map(|response| response_messages(&response.message_groups))
                         .unwrap_or_default(),
                 }),
@@ -1037,15 +1086,10 @@ fn servable_version(
 /// intent to appear in. A slot nothing orders is elicited after the ordered
 /// ones, by name, so the order is total whatever the store holds.
 fn elicitation_order(
-    control_plane: &lexmodels::state::ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State,
+    built: &lexmodels::state::BuiltBotLocale,
     intent: &lexmodels::state::Intent,
-    bot_id: &str,
-    bot_version: &str,
-    locale_id: &str,
 ) -> Vec<ModelSlot> {
-    let mut slots: Vec<&lexmodels::state::Slot> = control_plane
-        .slots_in_intent(bot_id, bot_version, locale_id, &intent.intent_id)
-        .collect();
+    let mut slots: Vec<&lexmodels::state::Slot> = built.slots_in_intent(&intent.intent_id).collect();
     let priority = |slot: &lexmodels::state::Slot| {
         intent
             .slot_priorities
@@ -1091,9 +1135,7 @@ fn elicitation_order(
                 .slot_type_id
                 .as_deref()
                 .filter(|slot_type_id| !lexmodels::state::is_built_in_slot_type(slot_type_id))
-                .and_then(|slot_type_id| {
-                    control_plane.slot_type(bot_id, bot_version, locale_id, slot_type_id)
-                })
+                .and_then(|slot_type_id| built.slot_type(slot_type_id))
                 .map(slot_type_model),
             allow_multiple_values: slot
                 .multiple_values_setting

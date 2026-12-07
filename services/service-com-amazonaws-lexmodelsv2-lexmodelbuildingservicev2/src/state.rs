@@ -66,6 +66,7 @@
 //! The test execution slice is served out of `test_executions`: one record per test set
 //! execution, which is what `ListTestExecutions` reports back — see [`test_executions`].
 
+mod built_locale;
 mod custom_vocabularies;
 mod export_archive;
 mod exports;
@@ -77,6 +78,7 @@ mod test_executions;
 mod test_set_records;
 mod test_sets;
 
+pub use built_locale::*;
 pub use custom_vocabularies::*;
 pub use export_archive::*;
 pub use exports::*;
@@ -1427,6 +1429,12 @@ pub struct ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     /// bounded by that writer and no read adds to it. What one holds, and why the store
     /// holds none until that operation is served, is in [`TestExecution`].
     pub test_executions: HashMap<String, TestExecution>,
+    /// What the last BUILD of each bot locale captured, keyed by [`bot_locale_key`]: the
+    /// locale as it stood when that build was submitted, which is what a conversation turn
+    /// is served against rather than the authoring records a later edit writes — see
+    /// [`BuiltBotLocale`]. One locale has one, so this map is bounded the way
+    /// [`Self::bot_locales`] is.
+    pub built_bot_locales: HashMap<BotLocaleKey, BuiltBotLocale>,
     /// The custom vocabulary of each bot locale that holds one, keyed by [`bot_locale_key`].
     /// One locale holds at most one, so this map is bounded the way [`Self::bot_locales`] is
     /// and each vocabulary by [`CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA`] phrases: a caller
@@ -1664,6 +1672,7 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
             .is_some();
         self.bot_locales
             .retain(|(bot, version, _), _| bot != bot_id || version != bot_version);
+        self.remove_built_locale(bot_id, Some(bot_version), None);
         self.intents
             .retain(|_, intent| intent.bot_id != bot_id || intent.bot_version != bot_version);
         self.slot_types.retain(|_, slot_type| {
@@ -1732,6 +1741,9 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         locale.pending_failure_reasons = Vec::new();
         self.bot_locales
             .insert(bot_locale_key(bot_id, target_version, locale_id), locale);
+        // What the source locale's last build captured is part of that locale: the new
+        // version serves exactly what the version it was taken from served.
+        self.copy_built_locale(bot_id, source_version, target_version, locale_id);
 
         let intents: Vec<Intent> = self
             .intents_in_locale(bot_id, source_version, locale_id)
@@ -2002,6 +2014,8 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         // The custom vocabulary is defined inside the locale as well, so it goes with it.
         self.custom_vocabularies
             .remove(&bot_locale_key(bot_id, bot_version, locale_id));
+        // So does what the locale's last build captured: there is no locale left to serve.
+        self.remove_built_locale(bot_id, Some(bot_version), Some(locale_id));
         Some(removed)
     }
 
@@ -2013,6 +2027,7 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         // The custom vocabulary of a locale cannot outlive that locale either.
         self.custom_vocabularies
             .retain(|(bot, _, _), _| bot != bot_id);
+        self.remove_built_locale(bot_id, None, None);
         before - self.bot_locales.len()
     }
 

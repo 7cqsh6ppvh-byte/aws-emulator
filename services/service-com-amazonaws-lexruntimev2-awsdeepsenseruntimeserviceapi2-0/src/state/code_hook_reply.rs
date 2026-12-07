@@ -37,8 +37,8 @@
 //! a reply a bot author would want refused; none is accepted because it is
 //! believed right.
 
-use super::code_hook::{CodeHookFailed, CodeHookReply};
-use super::nlu::DIALOG_ACTION_ELICIT_SLOT;
+use super::code_hook::{CodeHookFailed, CodeHookReply, DIALOG_ACTION_DELEGATE};
+use super::nlu::{DIALOG_ACTION_ELICIT_SLOT, INTENT_STATE_READY_FOR_FULFILLMENT};
 use crate::ops::types::{
     CONFIRMATION_STATE_VALUES, DIALOG_ACTION_TYPE_VALUES, INTENT_STATE_VALUES,
     MESSAGE_CONTENT_TYPE_VALUES, STYLE_TYPE_VALUES,
@@ -60,6 +60,19 @@ const INTENT_MEMBER: &str = "Intent";
 /// `sessionState.dialogAction.slotToElicit`, as the refusal names the member it
 /// found null.
 const SLOT_TO_ELICIT_MEMBER: &str = "SlotToElicit";
+
+/// `sessionState.intent.state`, as the refusal names the member it found null.
+const INTENT_STATE_MEMBER: &str = "IntentState";
+
+/// The reader whose construction of the reply's INTENT a reply that leaves out
+/// one of that shape's required properties is refused on behalf of, as the
+/// refusal names it: the intent is built on its own, before the response it
+/// belongs to is.
+const INTENT_BUILDER_SHAPE: &str = "AutoValue_Intent$Builder";
+
+/// `Intent$name`, which the model makes required (`len 1..`) — the one property
+/// of a reply's intent the reader has to be given.
+const INTENT_NAME_PROPERTY: &str = "name";
 
 /// One enum-typed member a code-hook reply can carry: the Smithy enum shape its
 /// target is, as the refusal names it, and the values that enum accepts.
@@ -172,20 +185,47 @@ pub fn check_readable(reply: &CodeHookReply) -> Result<(), CodeHookFailed> {
         INTENT_STATE.check(intent.state.as_deref())?;
         CONFIRMATION_STATE.check(intent.confirmation_state.as_deref())?;
     }
+    // What the intent's STATE and the dialog's ACTION have to say together.
+    // "`Delegate`: the next action is determined by Amazon Lex V2"
+    // (`DialogAction$type`), so a reply that delegates states no outcome for the
+    // intent and needs none — Amazon Lex V2 decides it. A reply that names the
+    // next action ITSELF is the whole of what the turn becomes, so the intent it
+    // carries has to say which state that leaves the intent in, and may not say
+    // `ReadyForFulfillment`: "the bot has elicited all the slot values for the
+    // intent and is ready to fulfill the intent" (`Intent$state`) is a dialog
+    // Amazon Lex V2 has still to carry on with, which is exactly what a reply
+    // that takes the next action out of its hands has denied it.
+    if let Some((action, intent)) = state
+        .dialog_action
+        .as_ref()
+        .filter(|action| action.r#type != DIALOG_ACTION_DELEGATE)
+        .zip(state.intent.as_ref())
+    {
+        match intent.state.as_deref() {
+            None => {
+                return Err(not_constructible(INTENT_STATE_MEMBER, &action.r#type));
+            }
+            Some(INTENT_STATE_READY_FOR_FULFILLMENT) => return Err(intent_state_refused()),
+            Some(_) => {}
+        }
+    }
     if let Some(action) = state
         .dialog_action
         .as_ref()
         .filter(|action| action.r#type == DIALOG_ACTION_ELICIT_SLOT)
     {
         if state.intent.is_none() {
-            return Err(not_constructible(INTENT_MEMBER));
+            return Err(not_constructible(INTENT_MEMBER, DIALOG_ACTION_ELICIT_SLOT));
         }
         if action
             .slot_to_elicit
             .as_deref()
             .is_none_or(str::is_empty)
         {
-            return Err(not_constructible(SLOT_TO_ELICIT_MEMBER));
+            return Err(not_constructible(
+                SLOT_TO_ELICIT_MEMBER,
+                DIALOG_ACTION_ELICIT_SLOT,
+            ));
         }
     }
     Ok(())
@@ -194,11 +234,61 @@ pub fn check_readable(reply: &CodeHookReply) -> Result<(), CodeHookFailed> {
 /// The refusal a reply whose dialog action leaves out a member that action
 /// requires earns: the reader could not construct the response, and it names the
 /// member it found null and the action that required it.
-fn not_constructible(member: &str) -> CodeHookFailed {
+fn not_constructible(member: &str, action: &str) -> CodeHookFailed {
     CodeHookFailed::InvalidResponse(format!(
         "Cannot construct instance of `{RESPONSE_SHAPE}`, problem: {member} must not be null \
-         when DialogActionType is {DIALOG_ACTION_ELICIT_SLOT} {UNKNOWN_SOURCE}"
+         when DialogActionType is {action} {UNKNOWN_SOURCE}"
     ))
+}
+
+/// The refusal a reply earns whose intent is ready to be fulfilled while the
+/// reply itself decides the next action: the reader could not construct the
+/// response, and it says which state the intent may not be left in while the
+/// next action is not Amazon Lex V2's to decide.
+fn intent_state_refused() -> CodeHookFailed {
+    CodeHookFailed::InvalidResponse(format!(
+        "Cannot construct instance of `{RESPONSE_SHAPE}`, problem: IntentState cannot be \
+         {INTENT_STATE_READY_FOR_FULFILLMENT} when DialogActionType is not \
+         {DIALOG_ACTION_DELEGATE}. {UNKNOWN_SOURCE}"
+    ))
+}
+
+/// Refuse a reply whose `sessionState.intent` leaves out a property the modelled
+/// shape requires, before anything of the reply is read into that shape.
+///
+/// "The name of the intent" (`Intent$name`) is required and bounded at `len 1..`,
+/// so an intent carrying none — or carrying it empty — is one the reader cannot
+/// build at all. It says so as the builder it was constructing: the properties it
+/// was not given, by the names the shape declares them under, rather than as the
+/// member of the state that held the intent.
+///
+/// Takes the reply's `sessionState` as the JSON the function answered with,
+/// because a missing required property is exactly what the modelled shape cannot
+/// be read into.
+pub fn check_intent_properties(session_state: &serde_json::Value) -> Result<(), CodeHookFailed> {
+    let Some(intent) = session_state
+        .get("intent")
+        .filter(|intent| intent.is_object())
+    else {
+        return Ok(());
+    };
+    let missing: Vec<&str> = [INTENT_NAME_PROPERTY]
+        .into_iter()
+        .filter(|property| {
+            intent
+                .get(*property)
+                .and_then(serde_json::Value::as_str)
+                .is_none_or(str::is_empty)
+        })
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(CodeHookFailed::InvalidResponse(format!(
+        "Cannot construct instance of `{INTENT_BUILDER_SHAPE}`, problem: Missing required \
+         properties: {} {UNKNOWN_SOURCE}",
+        missing.join(", ")
+    )))
 }
 
 /// The sentence a reply that elicits a slot the intent does not declare is
@@ -302,6 +392,11 @@ mod tests {
     }
 
     /// A dialog state of `action` on `intent`, eliciting `slot`.
+    ///
+    /// The intent carries a state, because a reply that names the next action
+    /// itself has to say what that leaves the intent in: which state it is does
+    /// not matter to the rules driven here, so every row that is not about the
+    /// state itself carries the one a dialog still being conducted is in.
     fn state(action: &str, slot: Option<&str>, intent: Option<&str>) -> SessionState {
         SessionState {
             dialog_action: Some(DialogAction {
@@ -312,20 +407,36 @@ mod tests {
             }),
             intent: intent.map(|name| Intent {
                 name: name.to_string(),
+                state: Some("InProgress".to_string()),
                 ..Intent::default()
             }),
             ..SessionState::default()
         }
     }
 
+    /// A dialog state of `action` whose intent carries `intent_state`, where it
+    /// carries one at all — the pairing [`a_reply_outside_the_response_format_is_refused`]
+    /// drives the state rule over.
+    fn paired(action: &str, intent_state: Option<&str>) -> SessionState {
+        SessionState {
+            intent: Some(Intent {
+                name: "BookLocker".to_string(),
+                state: intent_state.map(str::to_string),
+                ..Intent::default()
+            }),
+            ..state(action, None, None)
+        }
+    }
+
     /// RULE: a reply is applied only when every enum member carries one of its
-    /// enum's values and an `ElicitSlot` action names both the slot and the
-    /// intent; otherwise the turn is refused as a reply that cannot be read.
+    /// enum's values, an `ElicitSlot` action names both the slot and the intent,
+    /// and the state of the intent it carries goes with the action it decided;
+    /// otherwise the turn is refused as a reply that cannot be read.
     #[test]
     fn a_reply_outside_the_response_format_is_refused() {
         // (case, the reply, the detail the refusal carries, empty where the reply
         // is one the reader accepts)
-        let rows: [(&str, CodeHookReply, &str); 11] = [
+        let rows: [(&str, CodeHookReply, &str); 18] = [
             (
                 "a message whose contentType is the modelled PlainText",
                 reply(None, Some("PlainText")),
@@ -424,6 +535,51 @@ mod tests {
                 reply(Some(state("Close", None, Some("BookLocker"))), None),
                 "",
             ),
+            (
+                "a Close reply stating the state its intent ended in",
+                reply(Some(paired("Close", Some("Fulfilled"))), None),
+                "",
+            ),
+            (
+                "a Close reply stating a failed intent",
+                reply(Some(paired("Close", Some("Failed"))), None),
+                "",
+            ),
+            (
+                "a Close reply whose intent states no state at all",
+                reply(Some(paired("Close", None)), None),
+                "Cannot construct instance of `IntentResponse`, problem: IntentState must not \
+                 be null when DialogActionType is Close at [Source: UNKNOWN; byte \
+                 offset: #UNKNOWN]",
+            ),
+            (
+                "a Close reply whose intent is ready to be fulfilled",
+                reply(Some(paired("Close", Some("ReadyForFulfillment"))), None),
+                "Cannot construct instance of `IntentResponse`, problem: IntentState cannot \
+                 be ReadyForFulfillment when DialogActionType is not Delegate. at [Source: \
+                 UNKNOWN; byte offset: #UNKNOWN]",
+            ),
+            (
+                // The same pairing on another action that decides the next step
+                // itself: the rule is the action, not the one word `Close`.
+                "an ElicitIntent reply whose intent is ready to be fulfilled",
+                reply(Some(paired("ElicitIntent", Some("ReadyForFulfillment"))), None),
+                "Cannot construct instance of `IntentResponse`, problem: IntentState cannot \
+                 be ReadyForFulfillment when DialogActionType is not Delegate. at [Source: \
+                 UNKNOWN; byte offset: #UNKNOWN]",
+            ),
+            (
+                // A reply that DELEGATES asks Amazon Lex V2 to decide the next
+                // step, so it states no outcome for the intent and needs none.
+                "a delegating reply whose intent states no state",
+                reply(Some(paired("Delegate", None)), None),
+                "",
+            ),
+            (
+                "a delegating reply whose intent is ready to be fulfilled",
+                reply(Some(paired("Delegate", Some("ReadyForFulfillment"))), None),
+                "",
+            ),
         ];
 
         for (case, reply, expected) in rows {
@@ -440,6 +596,77 @@ mod tests {
                 (false, Err(error)) => assert_eq!(
                     error.message(),
                     format!("Invalid Lambda Response: Received invalid response from Lambda: {expected}"),
+                    "case {case:?}: the sentence the refusal carries"
+                ),
+            }
+        }
+    }
+
+    /// RULE: the reply's intent has to carry every property the modelled shape
+    /// requires — `name`, which is required and non-empty — and a reply that
+    /// leaves one out is refused as the builder that was not given it.
+    #[test]
+    fn an_intent_missing_a_required_property_is_refused() {
+        // (case, the sessionState the function answered with, whether it is
+        // refused)
+        let rows: [(&str, serde_json::Value, bool); 7] = [
+            (
+                "an intent naming itself",
+                serde_json::json!({"intent": {"name": "BookLocker", "state": "Fulfilled"}}),
+                false,
+            ),
+            (
+                "an intent with no name member",
+                serde_json::json!({"intent": {"state": "Fulfilled"}}),
+                true,
+            ),
+            (
+                "an intent whose name is null",
+                serde_json::json!({"intent": {"name": null}}),
+                true,
+            ),
+            (
+                // `Intent$name` is bounded at `len 1..`, so the empty string is
+                // no name either.
+                "an intent whose name is empty",
+                serde_json::json!({"intent": {"name": ""}}),
+                true,
+            ),
+            (
+                "an intent whose name is not a string",
+                serde_json::json!({"intent": {"name": 7}}),
+                true,
+            ),
+            (
+                "a state carrying no intent at all",
+                serde_json::json!({"dialogAction": {"type": "Delegate"}}),
+                false,
+            ),
+            (
+                // Not this rule's: a member that is not the shape at all is the
+                // reader's own refusal.
+                "an intent that is not an object",
+                serde_json::json!({"intent": "BookLocker"}),
+                false,
+            ),
+        ];
+
+        for (case, session_state, refused) in rows {
+            let reached = check_intent_properties(&session_state);
+            match (refused, reached) {
+                (false, Ok(())) => {}
+                (false, Err(error)) => panic!(
+                    "case {case:?}: expected the intent to be read, got {:?}",
+                    error.message()
+                ),
+                (true, Ok(())) => {
+                    panic!("case {case:?}: expected the reply to be refused")
+                }
+                (true, Err(error)) => assert_eq!(
+                    error.message(),
+                    "Invalid Lambda Response: Received invalid response from Lambda: Cannot \
+                     construct instance of `AutoValue_Intent$Builder`, problem: Missing \
+                     required properties: name at [Source: UNKNOWN; byte offset: #UNKNOWN]",
                     "case {case:?}: the sentence the refusal carries"
                 ),
             }

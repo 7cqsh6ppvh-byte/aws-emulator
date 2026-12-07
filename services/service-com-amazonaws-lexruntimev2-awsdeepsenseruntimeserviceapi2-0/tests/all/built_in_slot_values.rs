@@ -38,7 +38,7 @@ const INTENT: &str = "BookTable";
 /// See [`INTENT`].
 const UTTERANCE: &str = "book a table";
 /// The slot the intent elicits, and the prompt authored on it.
-const SLOT: &str = "Pickup";
+pub(crate) const SLOT: &str = "Pickup";
 /// See [`SLOT`].
 const PROMPT: &str = "When would you like it?";
 
@@ -62,7 +62,7 @@ struct Row {
 
 /// Author a bot whose [`INTENT`] has one `Required` slot of `slot_type`, built so
 /// the runtime can serve a turn against it.
-async fn built_bot(emulator: &Emulator, bot_name: &str, slot_type: &str) -> Bot {
+pub(crate) async fn built_bot(emulator: &Emulator, bot_name: &str, slot_type: &str) -> Bot {
     let created = control(
         emulator,
         "PUT",
@@ -164,7 +164,7 @@ async fn built_bot(emulator: &Emulator, bot_name: &str, slot_type: &str) -> Bot 
 /// The slot's value as a (interpretedValue, originalValue, resolvedValues) triple
 /// read off a reported dialog state, or `None` for a slot holding nothing — "if a
 /// slot has not been filled, the value is null" (`Intent$slots`).
-fn slot_value(state: &Value) -> Option<(String, String, Vec<String>)> {
+pub(crate) fn slot_value(state: &Value) -> Option<(String, String, Vec<String>)> {
     let value = state.pointer(&format!("/intent/slots/{SLOT}/value"))?;
     if value.is_null() {
         return None;

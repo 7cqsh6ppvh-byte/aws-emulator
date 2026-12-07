@@ -140,9 +140,33 @@ const MERIDIEMS: [&str; 2] = ["am", "pm"];
 /// clock reading, and each names exactly one.
 const NAMED_TIMES: [(&str, &str); 2] = [("noon", "12:00"), ("midnight", "00:00")];
 
+/// The time RANGES `AMAZON.Time` resolves to a code rather than to a clock
+/// reading, with the code each resolves to.
+///
+/// The type's own documentation: "if the user's utterance resolves to a time
+/// range, Amazon Lex V2 returns one of the following values" — `MO` for the
+/// morning, `AF` for the afternoon, `EV` for the evening and `NI` for the night.
+/// A range names a span of the day rather than one time in it, so the value is
+/// the code for that span and there is nothing on the clock to report.
+/// (Catalogue source: the `AMAZON.Time` built-in slot type reference.)
+const TIME_RANGES: [(&str, &str); 4] = [
+    ("morning", "MO"),
+    ("afternoon", "AF"),
+    ("evening", "EV"),
+    ("night", "NI"),
+];
+
+/// The words a said range carries around the one that names it — "in the
+/// morning", "this afternoon" — which say nothing about WHICH range it is. An
+/// answer that names anything else beside the range word is read as the clock
+/// reading it is not, so it is no value of the type: what a range resolves to is
+/// published, which words may surround it is not.
+const RANGE_FILLERS: [&str; 7] = ["in", "at", "on", "for", "during", "the", "this"];
+
 /// What `AMAZON.Time` makes of `said`.
 ///
-/// A reading that names its half of the day — a meridiem, or one of
+/// A reading that names a RANGE of the day is the code for that range
+/// ([`time_range`]). One that names its half of the day — a meridiem, or one of
 /// [`NAMED_TIMES`] — is the one time it names. A clock reading that does not is
 /// ambiguous wherever the clock face allows two times, and then both are
 /// reported: the morning one first, as the type's own example lists them, so the
@@ -150,6 +174,9 @@ const NAMED_TIMES: [(&str, &str); 2] = [("noon", "12:00"), ("midnight", "00:00")
 fn time(said: &str) -> Option<Interpretation> {
     let said = said.to_lowercase();
     let said = said.trim();
+    if let Some(code) = time_range(said) {
+        return Some(Interpretation::single(code));
+    }
     for (word, named) in NAMED_TIMES {
         if said == word {
             return Some(Interpretation::single(named));
@@ -185,6 +212,27 @@ fn time(said: &str) -> Option<Interpretation> {
         vec![reading(hour % 12, minute), reading(hour % 12 + 12, minute)]
     };
     Interpretation::ranked(readings)
+}
+
+/// The code [`TIME_RANGES`] gives the range `said` names, or `None` when it names
+/// none.
+///
+/// The range is named by ONE word, around which an answer carries only words that
+/// say nothing about which range it is ([`RANGE_FILLERS`]): so "morning", "in the
+/// morning" and "this morning" are the one range, while an answer naming anything
+/// else beside it is not a range on its own.
+fn time_range(said: &str) -> Option<&'static str> {
+    let words: Vec<&str> = said
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty() && !RANGE_FILLERS.iter().any(|filler| filler == word))
+        .collect();
+    let [named] = words.as_slice() else {
+        return None;
+    };
+    TIME_RANGES
+        .iter()
+        .find(|(word, _)| word == named)
+        .map(|(_, code)| *code)
 }
 
 /// The clock reading and the meridiem `said` carries, or `None` when it names no
@@ -312,7 +360,7 @@ mod tests {
     #[test]
     fn a_time_reads_as_the_times_the_words_can_name() {
         // (case, what was said, the resolutions due, interpreted value first)
-        let rows: [(&str, &str, &[&str]); 12] = [
+        let rows: [(&str, &str, &[&str]); 19] = [
             ("an afternoon time with its meridiem", "3:30 pm", &["15:30"]),
             ("an hour with its meridiem", "10 AM", &["10:00"]),
             ("a meridiem written without a space", "7:45pm", &["19:45"]),
@@ -320,6 +368,17 @@ mod tests {
             ("midday by its meridiem", "12 pm", &["12:00"]),
             ("the word for midday", "noon", &["12:00"]),
             ("the word for midnight", "Midnight", &["00:00"]),
+            // The time RANGES: a span of the day resolves to its own code, not
+            // to a clock reading.
+            ("the morning range as the one word for it", "morning", &["MO"]),
+            ("the morning range as a user says it", "in the morning", &["MO"]),
+            ("the afternoon range", "this afternoon", &["AF"]),
+            ("the evening range", "in the evening", &["EV"]),
+            ("the night range", "at night", &["NI"]),
+            ("a range named in another case", "In The Morning", &["MO"]),
+            // Words naming something else beside the range word: no reading of
+            // this type at all.
+            ("words that name no time", "gravel", &[]),
             ("an hour the clock face reads two ways", "7", &["07:00", "19:00"]),
             (
                 "a clock reading the face reads two ways",

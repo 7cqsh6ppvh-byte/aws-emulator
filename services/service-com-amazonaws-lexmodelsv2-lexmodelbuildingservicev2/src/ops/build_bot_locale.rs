@@ -187,6 +187,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let failure_reasons =
             store.build_failure_reasons(&input.bot_id, &input.bot_version, &input.locale_id);
 
+        // What this build BUILDS: the locale as it stands now — its settings, its intents,
+        // their slots and the slot types they resolve against — captured as the artifact the
+        // runtime then serves, so an authoring change made after this call reaches no
+        // conversation until the next build captures it in turn
+        // ([`crate::state::BuiltBotLocale`]). Only a build that will SUCCEED captures it: a
+        // build that cannot be built leaves the artifact of the last one that could, since
+        // that is the locale this bot was last servable as. Captured before the submission is
+        // recorded, because the submission borrows the locale record.
+        if failure_reasons.is_empty() {
+            store.capture_built_locale(&input.bot_id, &input.bot_version, &input.locale_id);
+        }
+
         // A build is submitted for a locale that is there; nothing is built for a triple
         // the store holds no locale under.
         let Some(locale) =
