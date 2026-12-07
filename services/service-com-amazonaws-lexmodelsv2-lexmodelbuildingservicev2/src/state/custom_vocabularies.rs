@@ -199,17 +199,24 @@ pub fn custom_vocabulary_item_not_updatable_reason(item_id: &str) -> String {
     )
 }
 
-/// Why an entry of a batch UPDATE could not be applied: an earlier entry of the SAME request
-/// already named that item, the condition the modelled [`ERROR_CODE_DUPLICATE_INPUT`] names.
-/// The item itself is untouched by this entry — the earlier one is what updated it — so the
-/// clause states the repetition rather than a missing item.
+/// Why an entry of a batch UPDATE could not be applied: more than one entry of the SAME
+/// request names that item, the condition the modelled [`ERROR_CODE_DUPLICATE_INPUT`] names.
+/// None of those entries is applied — a batch cannot pick which form the caller meant the
+/// item to take — so the clause states what the request carries rather than a missing item:
+/// the input list holding a duplicate of the id naming this entry.
+///
+/// The fixed text is `Failed to update resource with id: ` and ` because the input list
+/// contains a duplicate of this id.`, and the only variable part is the id the request carried
+/// for that entry, so the two conditions this update words an entry with
+/// ([`custom_vocabulary_item_not_updatable_reason`] being the other) differ in their trailing
+/// clause alone.
 #[must_use]
 pub fn custom_vocabulary_item_repeated_reason(item_id: &str) -> String {
     custom_vocabulary_entry_reason(
         CUSTOM_VOCABULARY_BATCH_UPDATE,
         CUSTOM_VOCABULARY_ENTRY_NAMED_BY_ID,
         item_id,
-        "because it is duplicated in the request.",
+        "because the input list contains a duplicate of this id.",
     )
 }
 
@@ -537,16 +544,21 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     /// `None` when the locale holds no custom vocabulary at all, which is the resource the
     /// request named not existing.
     ///
-    /// Each entry is applied on its own, the way a batch DELETE over the same vocabulary is
-    /// ([`Self::delete_custom_vocabulary_items`]): the entry REPLACES the phrase, the weight
+    /// Each entry is applied on its own, the way a batch CREATE over the same vocabulary is
+    /// ([`Self::create_custom_vocabulary_items`]): the entry REPLACES the phrase, the weight
     /// and the display form of the item it names, so a member the entry leaves out is left
     /// out of the item it updated, and the item as it now stands is reported under the items
     /// the batch applied. An entry it could not apply is reported under the modelled
     /// `ErrorCode` for why — an id the vocabulary does not hold under
-    /// [`ERROR_CODE_RESOURCE_DOES_NOT_EXIST`], an id an earlier entry of the same request
-    /// already named under [`ERROR_CODE_DUPLICATE_INPUT`], and a phrase another item of the
+    /// [`ERROR_CODE_RESOURCE_DOES_NOT_EXIST`], an id MORE THAN ONE entry of the same request
+    /// names under [`ERROR_CODE_DUPLICATE_INPUT`], and a phrase another item of the
     /// vocabulary already holds under [`ERROR_CODE_RESOURCE_ALREADY_EXISTS`] — and leaves the
     /// vocabulary exactly as it was, so a request whose every entry fails changes nothing.
+    ///
+    /// An id more than one entry names is updated for NONE of those entries and reported
+    /// ONCE, the way a phrase more than one entry of a batch create carries is: a batch
+    /// cannot pick which of the forms the caller meant that item to take, so it applies none
+    /// of them.
     pub fn update_custom_vocabulary_items(
         &mut self,
         bot_id: &str,
@@ -561,21 +573,36 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         // so it is materialised here as every other read and write of one does.
         vocabulary.settle();
         let mut outcome = CustomVocabularyBatchOutcome::default();
-        // The ids the request has already named, so an id it names twice is seen as the
-        // duplicate input the modelled `ErrorCode` names: the FIRST entry naming an item is
-        // the one applied, and a later entry naming that same item is refused.
-        let mut named: ::std::collections::HashSet<&str> = ::std::collections::HashSet::new();
+        // How many entries of the request name each id, counted before anything is applied:
+        // an id MORE THAN ONE entry names is the duplicate input the modelled `ErrorCode`
+        // names, and a batch cannot pick which of those entries the caller meant, so such an
+        // id is updated for none of them and reported once.
+        let mut named: ::std::collections::HashMap<&str, usize> =
+            ::std::collections::HashMap::new();
+        for entry in entries {
+            *named.entry(entry.item_id.as_str()).or_default() += 1;
+        }
+        // The ids already reported under `errors`, so an id the request repeats is reported
+        // ONCE however many entries name it.
+        let mut reported: ::std::collections::HashSet<&str> = ::std::collections::HashSet::new();
         // One walk of the vocabulary per entry: the modelled list carries at most ten entries
         // and a vocabulary at most [`CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA`] phrases, so
         // the work one request can ask for is bounded by that product. The ids a request
-        // repeats are kept in a set beside the outcome, so a repeat costs one lookup.
+        // repeats are counted into a map beside the outcome, so a repeat costs one lookup.
         for entry in entries {
-            if !named.insert(entry.item_id.as_str()) {
-                outcome.errors.push(failed_custom_vocabulary_item(
-                    &entry.item_id,
-                    ERROR_CODE_DUPLICATE_INPUT,
-                    custom_vocabulary_item_repeated_reason(&entry.item_id),
-                ));
+            if named
+                .get(entry.item_id.as_str())
+                .copied()
+                .unwrap_or_default()
+                > 1
+            {
+                if reported.insert(entry.item_id.as_str()) {
+                    outcome.errors.push(failed_custom_vocabulary_item(
+                        &entry.item_id,
+                        ERROR_CODE_DUPLICATE_INPUT,
+                        custom_vocabulary_item_repeated_reason(&entry.item_id),
+                    ));
+                }
                 continue;
             }
             let Some(at) = vocabulary

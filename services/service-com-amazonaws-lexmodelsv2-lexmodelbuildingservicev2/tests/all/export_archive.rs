@@ -3869,14 +3869,16 @@ fn batch_update_cases() -> Vec<BatchUpdate> {
             ],
         },
         BatchUpdate {
+            // An id more than one entry names is applied for NONE of them and reported once,
+            // so the vocabulary keeps the form it held for that item.
             case: "an id the vocabulary holds, named twice in one request",
             phrases: vec!["Tulips", "Roses"],
             entries: vec![
                 entry(Entry::Held(1), "Rosa", Some(2), None),
                 entry(Entry::Held(1), "Rosaceae", Some(3), None),
             ],
-            applied: vec![0],
-            refused: vec![(1, DUPLICATE_INPUT)],
+            applied: Vec::new(),
+            refused: vec![(0, DUPLICATE_INPUT)],
         },
         BatchUpdate {
             case: "an entry setting a phrase another item of the vocabulary holds",
@@ -3923,7 +3925,9 @@ fn batch_update_cases() -> Vec<BatchUpdate> {
 fn expected_update_message(error_code: &str, item_id: &str, phrase: &str) -> String {
     let because = match error_code {
         RESOURCE_DOES_NOT_EXIST => "because it does not exist.".to_string(),
-        DUPLICATE_INPUT => "because it is duplicated in the request.".to_string(),
+        DUPLICATE_INPUT => {
+            "because the input list contains a duplicate of this id.".to_string()
+        }
         RESOURCE_ALREADY_EXISTS => format!("because the phrase {phrase} already exists."),
         other => panic!("no batch update states {other}"),
     };
@@ -3938,7 +3942,8 @@ fn expected_update_message(error_code: &str, item_id: &str, phrase: &str) -> Str
 /// names, and answers 200 reporting, per entry, either the item as it now stands (under
 /// `resources`, in request order) or the modelled `ErrorCode` for why that entry could not be
 /// applied — `RESOURCE_DOES_NOT_EXIST` for an id the vocabulary does not hold,
-/// `DUPLICATE_INPUT` for an id an earlier entry of the same request already named, and
+/// `DUPLICATE_INPUT` for an id MORE THAN ONE entry of the same request names (reported once
+/// and applied for none of those entries), and
 /// `RESOURCE_ALREADY_EXISTS` for a phrase another item of the vocabulary already holds — so
 /// one entry that cannot be applied costs that entry and nothing else, what the call applied
 /// is what `ListCustomVocabularyItems` then serves, and a request whose every entry is

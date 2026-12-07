@@ -8,11 +8,11 @@
 //! `itemId` names, and the items as they now stand are served back under `resources`. An
 //! entry it could not apply is served under `errors` with the modelled `ErrorCode` for why —
 //! an id the vocabulary does not hold as
-//! [`crate::state::ERROR_CODE_RESOURCE_DOES_NOT_EXIST`], an id an earlier entry of the same
-//! request already named as [`crate::state::ERROR_CODE_DUPLICATE_INPUT`], and a phrase
-//! another item of the vocabulary already holds as
-//! [`crate::state::ERROR_CODE_RESOURCE_ALREADY_EXISTS`] — and leaves that item as it was. So
-//! one entry that cannot be applied costs that entry and nothing else, the call itself
+//! [`crate::state::ERROR_CODE_RESOURCE_DOES_NOT_EXIST`], an id MORE THAN ONE entry of the
+//! same request names as [`crate::state::ERROR_CODE_DUPLICATE_INPUT`] — reported once and
+//! applied for none of those entries — and a phrase another item of the vocabulary already
+//! holds as [`crate::state::ERROR_CODE_RESOURCE_ALREADY_EXISTS`] — and leaves that item as it
+//! was. So one entry that cannot be applied costs that entry and nothing else, the call itself
 //! succeeds, and a request whose every entry fails changes nothing.
 //!
 //! What it applied is what `ListCustomVocabularyItems` then serves, in the order the
