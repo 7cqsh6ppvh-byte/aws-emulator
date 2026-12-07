@@ -14,6 +14,14 @@
 //! and the value every resolution-scoped read of that app version accepts back —
 //! and only of that app version.
 //!
+//! The handle is also BOUND to the one resolution it was minted for: a resolution
+//! is a point-in-time mapping of an app version, so a handle keeps reporting the
+//! mapping ITS resolution captured, and nothing a later call does — mapping more
+//! resources into the version, resolving it again, resolving another version,
+//! publishing the draft, or any read — re-points it at another resolution. That
+//! binding is what lets a client correlate the resolution it was handed across a
+//! resolve-then-read loop; the last two tests in this file pin it.
+//!
 //! The rows of the table below differ along what the rule generalises over: what
 //! the resolved version holds (nothing, one resource, several), which kind of
 //! version it is (the draft, a published one), how often the same version is
@@ -470,4 +478,242 @@ async fn only_a_handle_of_the_addressed_app_version_resolves() {
         first.case,
         described.body
     );
+}
+
+/// The resources the resolution a handle addresses MAPPED, as the
+/// resolution-scoped listing reports them: the `logicalResourceId$identifier` of
+/// each one (`smithy_query query="operation" operation="ListAppVersionResources"`:
+/// `physicalResources` is @required and every `PhysicalResource` carries its
+/// `logicalResourceId`).
+async fn mapped_identifiers(
+    router: &MultiServiceRouter,
+    case: &str,
+    handle: &Handle,
+) -> BTreeSet<String> {
+    let listed = list_against(router, &handle.app_arn, &handle.app_version, &handle.text).await;
+    let body = listed.ok(case).clone();
+    body["physicalResources"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: physicalResources is @required, got {body:?}"))
+        .iter()
+        .map(|resource| {
+            resource["logicalResourceId"]["identifier"]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: a mapped resource with no logical id, got {resource:?}")
+                })
+                .to_string()
+        })
+        .collect()
+}
+
+/// Publish `app_arn`'s draft and answer the `(appVersion, identifier)` pair the
+/// publish reported — the label the new snapshot is addressed by and the sequence
+/// number it keeps once the label moves on to the next one.
+async fn publish_reporting_sequence(
+    router: &MultiServiceRouter,
+    case: &str,
+    app_arn: &str,
+) -> (String, i64) {
+    let reply = post(router, "/publish-app-version", &json!({"appArn": app_arn})).await;
+    let body = reply.ok(case).clone();
+    (
+        body["appVersion"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: a published appVersion, got {body:?}"))
+            .to_string(),
+        body["identifier"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("case {case:?}: a publish sequence number, got {body:?}")),
+    )
+}
+
+/// Every handle keeps addressing the resolution it was minted for: what that
+/// resolution MAPPED is what a resolution-scoped read of the handle reports,
+/// however the application moves on afterwards.
+///
+/// The rows differ along what the resolved version held when the row's handle was
+/// minted (nothing, one resource, three), whether the row re-resolved an unchanged
+/// version, and which kind of version it resolved (the draft, the published
+/// release). Every row is read back only AFTER the application has moved on — one
+/// more resource mapped into the draft, the draft published, the draft resolved
+/// again — so a handle that reported the version's CURRENT contents, or that had
+/// been re-pointed at a later resolution, could not pass.
+#[tokio::test]
+async fn a_handle_keeps_addressing_the_mapping_its_own_resolution_captured() {
+    let router = emulator();
+    let app_arn = create_an_app(&router, "handle-correlation").await;
+
+    let mut rows: Vec<(Handle, BTreeSet<String>)> = Vec::new();
+    let mut mapped: BTreeSet<String> = BTreeSet::new();
+
+    // A version holding NOTHING resolves too, and its handle must keep reporting
+    // that empty mapping rather than whatever the draft grows into.
+    rows.push((
+        resolve(&router, "the empty draft", &app_arn, DRAFT_APP_VERSION).await,
+        mapped.clone(),
+    ));
+
+    let mut minted_resources = 0_usize;
+    for added in [1_usize, 2] {
+        for _ in 0..added {
+            let identifier = format!("correlation-resource-{minted_resources}");
+            add_a_resource(&router, &app_arn, &identifier).await;
+            mapped.insert(identifier);
+            minted_resources += 1;
+        }
+        let case = format!("the draft holding {} resource(s)", mapped.len());
+        rows.push((
+            resolve(&router, &case, &app_arn, DRAFT_APP_VERSION).await,
+            mapped.clone(),
+        ));
+    }
+
+    // The SAME, unchanged version resolved again: its own resolution over the same
+    // mapping, so both handles have to stay addressable side by side.
+    rows.push((
+        resolve(
+            &router,
+            "the unchanged draft, resolved again",
+            &app_arn,
+            DRAFT_APP_VERSION,
+        )
+        .await,
+        mapped.clone(),
+    ));
+
+    // The published snapshot froze what the draft held, and resolving it is a
+    // resolution of its own.
+    let published = publish(&router, &app_arn).await;
+    rows.push((
+        resolve(
+            &router,
+            &format!("the published version {published}"),
+            &app_arn,
+            &published,
+        )
+        .await,
+        mapped.clone(),
+    ));
+
+    // The application moves on after every handle above was minted.
+    let late = "correlation-resource-late".to_string();
+    add_a_resource(&router, &app_arn, &late).await;
+    let mut grown = mapped.clone();
+    grown.insert(late);
+    rows.push((
+        resolve(
+            &router,
+            "the draft grown after the publish",
+            &app_arn,
+            DRAFT_APP_VERSION,
+        )
+        .await,
+        grown,
+    ));
+
+    // The rows really do span resolutions of DIFFERENT mappings, so reporting any
+    // single one of them for every handle cannot satisfy the table.
+    let sizes: Vec<usize> = rows.iter().map(|(_, captured)| captured.len()).collect();
+    assert_eq!(
+        sizes,
+        vec![0, 1, 3, 3, 3, 4],
+        "the table must span resolutions whose mappings differ, got {sizes:?}"
+    );
+
+    for (handle, captured) in &rows {
+        let case = &handle.case;
+        let reported = mapped_identifiers(&router, case, handle).await;
+        assert_eq!(
+            &reported, captured,
+            "case {case:?}: a listing against a handle must report the resources that \
+             handle's OWN resolution mapped ({captured:?}), got {reported:?}"
+        );
+        let described = describe(&router, &handle.app_arn, &handle.app_version, Some(&handle.text))
+            .await;
+        assert_eq!(
+            described.ok(case)["resolutionId"],
+            json!(handle.text),
+            "case {case:?}: the status read must answer the handle it was given, got {:?}",
+            described.body
+        );
+    }
+}
+
+/// A handle minted against the published release stays with the SNAPSHOT it
+/// resolved when a later publish moves the release label onto a new snapshot: the
+/// superseded snapshot is addressed by the sequence number it was published with,
+/// the handle addresses its resolution there and still reports the mapping it
+/// captured, and the new release holds no resolution of its own until it is
+/// resolved.
+#[tokio::test]
+async fn a_release_handle_stays_with_the_snapshot_it_resolved_when_the_label_moves() {
+    let router = emulator();
+    let app_arn = create_an_app(&router, "handle-correlation-supersede").await;
+
+    let first_resource = "supersede-first".to_string();
+    add_a_resource(&router, &app_arn, &first_resource).await;
+    let (label, sequence) = publish_reporting_sequence(&router, "the first publish", &app_arn).await;
+    let handle = resolve(&router, "the first release", &app_arn, &label).await;
+
+    // A second publish supersedes the snapshot the handle resolved, and the draft it
+    // publishes holds one more resource — so a handle reporting the CURRENT release
+    // would report a different mapping.
+    add_a_resource(&router, &app_arn, "supersede-second").await;
+    let (moved_label, next_sequence) =
+        publish_reporting_sequence(&router, "the second publish", &app_arn).await;
+    assert_eq!(
+        (moved_label.as_str(), next_sequence),
+        (label.as_str(), sequence + 1),
+        "case {:?}: every publish reports the release label with the next sequence \
+         number, got {moved_label:?} {next_sequence}",
+        "the second publish"
+    );
+
+    let superseded = Handle {
+        case: format!("the snapshot published as {sequence}"),
+        app_arn: app_arn.clone(),
+        app_version: sequence.to_string(),
+        text: handle.text.clone(),
+    };
+    let reported = mapped_identifiers(&router, &superseded.case, &superseded).await;
+    assert_eq!(
+        reported,
+        BTreeSet::from([first_resource.clone()]),
+        "case {:?}: the handle must still report the mapping its own resolution \
+         captured, got {reported:?}",
+        superseded.case
+    );
+    let described = describe(
+        &router,
+        &superseded.app_arn,
+        &superseded.app_version,
+        Some(&superseded.text),
+    )
+    .await;
+    assert_eq!(
+        described.ok(&superseded.case)["resolutionId"],
+        json!(superseded.text),
+        "case {:?}: the handle must address its resolution under the snapshot's own \
+         sequence number, got {:?}",
+        superseded.case,
+        described.body
+    );
+
+    // The new release is a version of its own: the handle is not one of ITS
+    // resolutions, and it has none until something resolves it.
+    describe(&router, &app_arn, &moved_label, Some(&handle.text))
+        .await
+        .refused(
+            "the first release's handle against the new release",
+            NOT_FOUND.0,
+            NOT_FOUND.1,
+        );
+    describe(&router, &app_arn, &moved_label, None)
+        .await
+        .refused(
+            "the current resolution of a release nothing has resolved",
+            NOT_FOUND.0,
+            NOT_FOUND.1,
+        );
 }
