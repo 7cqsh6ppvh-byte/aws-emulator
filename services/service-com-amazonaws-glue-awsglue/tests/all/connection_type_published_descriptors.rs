@@ -10,10 +10,10 @@
 //! so one key is described the same way wherever it is reported, and a registration states
 //! only what the connector does with the property (whether it is required, how it is
 //! supplied, the key it is sent under and where in a request it sits). The capability flags
-//! and the categories follow the same split: a read of ONE type reports whether the connector
-//! retrieves its source's resources, which the brief a listing answers does not, and a type
-//! an account registered is categorised by the protocol its registration declared where a
-//! connector the service ships is categorised by the catalog.
+//! and the categories follow the same split: a read of a type an account REGISTERED reports
+//! whether the connector retrieves its source's resources, which the catalog publishes for no
+//! connector the service ships, and a registered type is categorised by the protocol its
+//! registration declared where a connector the service ships is categorised by the catalog.
 //!
 //! The rows of each suite differ along what the rule generalises over: which map of the
 //! document the property lives in (the create's properties, the script's options, the
@@ -56,7 +56,7 @@ const DECLARED_TYPE: &str = "REST-declared-descriptors";
 /// The phase a property of the connection's own configuration is supplied at.
 const CONNECTION_CREATION: &str = "CONNECTION_CREATION";
 
-/// The capability member a read of ONE type reports and a listing's brief does not.
+/// The capability member a read of a REGISTERED connector reports and no other read does.
 const READ_ONLY_CAPABILITY: &str = "SupportsResourceRetrieval";
 
 /// Read one connection type's options, which must be answered.
@@ -143,13 +143,13 @@ struct TextRow {
     display_name: &'static str,
 }
 
-/// The prose of the placement properties, which is the documentation of the
-/// `PhysicalConnectionRequirements` member each is keyed by.
-const SUBNET_DESCRIPTION: &str = "The subnet ID used by the connection.";
+/// The prose of the placement properties, which is the `PhysicalConnectionRequirements`
+/// member each is keyed by: the catalog describes a placement by naming it.
+const SUBNET_DESCRIPTION: &str = "SubnetId";
 /// See [`SUBNET_DESCRIPTION`].
-const SECURITY_GROUPS_DESCRIPTION: &str = "The security group ID list used by the connection.";
+const SECURITY_GROUPS_DESCRIPTION: &str = "SecurityGroupIdList";
 /// See [`SUBNET_DESCRIPTION`].
-const AVAILABILITY_ZONE_DESCRIPTION: &str = "The connection's Availability Zone.";
+const AVAILABILITY_ZONE_DESCRIPTION: &str = "AvailabilityZone";
 
 /// The prose the catalog publishes for the role a connection reaches its source as.
 const ROLE_ARN_DESCRIPTION: &str = "Specify an IAM role from your account that will be used \
@@ -160,10 +160,10 @@ const ROLE_ARN_DESCRIPTION: &str = "Specify an IAM role from your account that w
 const SECRET_ARN_DESCRIPTION: &str = "Choose a secret from AWS Secrets Manager. AWS secrets \
                                       eliminate hardcoding sensitive information.";
 
-/// The prose it publishes for the base URL of a REST-reached type, which is the documented
-/// subject of `ConnectionPropertiesConfiguration$Url`.
-const BASE_URL_DESCRIPTION: &str =
-    "The base instance URL for the endpoint that this connection type will connect to.";
+/// The prose it publishes for the base URL of a REST-reached type, which is the key a create
+/// of such a connection states the base address under.
+const BASE_URL_DESCRIPTION: &str = "baseUrl to be used for connecting to the REST Connection \
+                                    type.";
 
 /// One row per map of the document and per kind of type the key is reported for, so the same
 /// key is read on a registered connector and on a connector the service ships.
@@ -587,8 +587,25 @@ const ROLE_FORMS: &[FormRow] = &[
         admitted: true,
     },
     FormRow {
-        case: "the ARN of a user rather than a role",
+        // The published form is the form of an IAM ARN, not of a role ARN alone: the
+        // resource type is a field of the form like the region and the account are.
+        case: "the ARN of another IAM resource of the account",
         value: "arn:aws:iam::000000000000:user/analyst",
+        admitted: true,
+    },
+    FormRow {
+        case: "an IAM ARN carrying a stated region field",
+        value: "arn:aws:iam:us-east-1:000000000000:role/GlueConnectorRole",
+        admitted: true,
+    },
+    FormRow {
+        case: "an ARN in no partition the catalog names",
+        value: "arn:aws-nowhere:iam::000000000000:role/GlueConnectorRole",
+        admitted: false,
+    },
+    FormRow {
+        case: "the ARN of another service's resource",
+        value: "arn:aws:s3:::warehouse",
         admitted: false,
     },
     FormRow {
@@ -610,6 +627,26 @@ const BASE_URL_FORMS: &[FormRow] = &[
         case: "an endpoint with a port and a path",
         value: "https://orders.example.invalid:8443/api/v2",
         admitted: true,
+    },
+    FormRow {
+        case: "an endpoint whose host carries a connector's own placeholder",
+        value: "https://{tenant}.orders.example.invalid/api",
+        admitted: true,
+    },
+    FormRow {
+        case: "an endpoint on a port no HTTPS endpoint is served on",
+        value: "https://orders.example.invalid:8080",
+        admitted: false,
+    },
+    FormRow {
+        case: "an address carrying credentials of its own",
+        value: "https://analyst:secret@orders.example.invalid",
+        admitted: false,
+    },
+    FormRow {
+        case: "an address carrying a line break",
+        value: "https://orders.example.invalid/api\r\nHost: elsewhere.invalid",
+        admitted: false,
     },
     FormRow {
         case: "an endpoint reached in the clear",
@@ -656,7 +693,7 @@ async fn a_validated_propertys_pattern_admits_the_values_written_in_that_form() 
         (
             "the base URL the connector is reached at",
             &read["ConnectionProperties"]["URL"],
-            Some("Entry must be in URL format"),
+            Some("Entry must be in valid url format"),
             BASE_URL_FORMS,
         ),
     ] {
@@ -729,13 +766,17 @@ async fn briefs_of(router: &MultiServiceRouter) -> std::collections::BTreeMap<St
     }
 }
 
-/// A read of ONE connection type reports the flag a listing's brief does not: whether the
-/// connector retrieves the resources of its source. Every other capability member the brief
-/// and the read report is the same member with the same value.
+/// A read of a connection type an account REGISTERED reports one flag the catalog publishes
+/// for no type of its own: whether the connector retrieves the resources of its source, which
+/// the registration's own REST configuration is what states. A connector the service SHIPS is
+/// published with the catalog's flags alone, so its read and its brief carry the same
+/// capability document. Every other capability member the brief and the read report is the
+/// same member with the same value.
 ///
-/// The rows are a registered connector and the kinds of connector the service ships.
+/// The rows are the registered connectors of this suite and the kinds of connector the service
+/// ships, which is what the rule divides.
 #[tokio::test]
-async fn a_read_reports_one_capability_flag_more_than_a_brief() {
+async fn only_a_registered_connector_reports_the_resource_retrieval_flag() {
     let router = emulator();
     given_registrations(&router).await;
     let briefs = briefs_of(&router).await;
@@ -743,15 +784,16 @@ async fn a_read_reports_one_capability_flag_more_than_a_brief() {
     let rows = [PUBLISHED_TYPE, DECLARED_TYPE, "ADOBEANALYTICS", "MYSQL", "NETWORK"];
     for connection_type in rows {
         let case = connection_type;
+        let registered = connection_type.starts_with(CUSTOM_PREFIX);
         let read = describe(&router, connection_type).await;
         let capabilities = read
             .get("Capabilities")
             .unwrap_or_else(|| panic!("case {case}: a read must report capabilities, got {read}"));
         assert_eq!(
             capabilities.get(READ_ONLY_CAPABILITY).and_then(Value::as_bool),
-            Some(false),
-            "case {case}: a read must report whether the connector retrieves its source's \
-             resources, got {capabilities}"
+            registered.then_some(false),
+            "case {case}: {READ_ONLY_CAPABILITY} is reported for a registered connector and \
+             for no other, got {capabilities}"
         );
         // Every row is a type the listing reports, so each comparison below really happens:
         // the listing reports one brief per type the service serves.

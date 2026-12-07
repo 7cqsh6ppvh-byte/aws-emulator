@@ -149,7 +149,7 @@ impl RegisteredConnectionTypeEntry {
         ConnectionTypeDetails {
             connection_type: summary.connection_type,
             description: summary.description,
-            capabilities: described_capabilities(capabilities),
+            capabilities: registered_connector_capabilities(capabilities),
             connection_properties: at_connection_creation(self.connection_property_descriptors()),
             connection_options,
             authentication_configuration: self.authentication_descriptors(),

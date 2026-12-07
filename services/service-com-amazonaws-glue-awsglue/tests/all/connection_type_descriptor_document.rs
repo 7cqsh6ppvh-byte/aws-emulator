@@ -75,18 +75,19 @@ struct Row {
     stores_credentials: bool,
 }
 
-/// The capability flags a READ of one connection type reports, and the only ones it carries.
+/// The capability flags the catalog publishes for a connector the service SHIPS, and the only
+/// ones either read of one carries.
 ///
 /// Source: the `Capabilities` members the recorded catalog carries
 /// (`smithy_query shape=Capabilities` declares the three supported-* lists; the flags are
 /// recorded behaviour), which this crate declares in its overlay model
-/// (`smithy-model/local-additions.json`). The first three are also the ones a LISTING's brief
-/// carries; the resource-retrieval flag belongs to the read of the one type a client picked.
-const PUBLISHED_CAPABILITY_FLAGS: [&str; 4] = [
+/// (`smithy-model/local-additions.json`). These three are what a LISTING's brief carries too;
+/// the resource-retrieval flag belongs to a connector an account registered, whose own
+/// registration states how its entities are retrieved.
+const PUBLISHED_CAPABILITY_FLAGS: [&str; 3] = [
     "SupportsCatalogFederation",
     "SupportsCustomHttpProxy",
     "SupportsServiceManagedAuthorization",
-    "SupportsResourceRetrieval",
 ];
 
 /// The asset every type the catalog publishes no logo of its own for resolves to.
@@ -394,12 +395,12 @@ async fn the_credential_descriptors_carry_their_envelope_and_the_secrets_form() 
     }
 }
 
-/// The capability document carries exactly the flags a read of ONE type reports beside the
-/// supported lists, each following from what the service records about the type: catalog
+/// The capability document carries exactly the flags the catalog publishes for a connector the
+/// service ships, each following from what the service records about the type: catalog
 /// federation from the compute environments it is usable from, service-managed authorization
-/// from the credentials it takes, and a custom HTTP proxy and resource retrieval from
-/// nothing, which is why no type supports either. No other flag is reported, because the
-/// catalog publishes no other.
+/// from the credentials it takes, and a custom HTTP proxy from nothing, which is why no type
+/// supports one. No other flag is reported, because the catalog publishes no other — the
+/// resource-retrieval flag belongs to a connector an account registered.
 #[tokio::test]
 async fn the_capability_flags_follow_the_types_own_capabilities() {
     let router = emulator();
@@ -419,7 +420,6 @@ async fn the_capability_flags_follow_the_types_own_capabilities() {
                 row.service_managed_authorization,
             ),
             ("SupportsCustomHttpProxy", false),
-            ("SupportsResourceRetrieval", false),
         ] {
             assert_eq!(
                 capabilities.get(member).and_then(Value::as_bool),
@@ -737,7 +737,9 @@ async fn a_registered_connection_type_is_described_with_its_own_declaration() {
         Some("/v2"),
         "case {case}: the REST configuration is reported as it was registered, got {read}"
     );
-    // Every flag the catalog publishes is reported for a registered type too, and no other.
+    // Every flag the catalog publishes is reported for a registered type too, and beside them
+    // the one flag a REGISTRATION states: whether the connector retrieves its source's
+    // resources, which its own REST configuration is what declares.
     let flags: BTreeSet<&str> = read["Capabilities"]
         .as_object()
         .map(|members| {
@@ -750,9 +752,13 @@ async fn a_registered_connection_type_is_described_with_its_own_declaration() {
         .unwrap_or_default();
     assert_eq!(
         flags,
-        PUBLISHED_CAPABILITY_FLAGS.iter().copied().collect(),
-        "case {case}: a registered type publishes exactly the catalog's own capability \
-         flags, got {read}"
+        PUBLISHED_CAPABILITY_FLAGS
+            .iter()
+            .copied()
+            .chain(["SupportsResourceRetrieval"])
+            .collect(),
+        "case {case}: a registered type publishes the catalog's own capability flags and the \
+         one its registration states, got {read}"
     );
     assert_eq!(
         read.get("DisplayName").and_then(Value::as_str),

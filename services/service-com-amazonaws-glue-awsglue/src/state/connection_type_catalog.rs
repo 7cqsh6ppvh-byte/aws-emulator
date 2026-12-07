@@ -113,10 +113,11 @@ pub const VALIDATION_TYPE_REGEX: &str = "REGEX";
 /// * authorization is managed by the service where the connection carries no credentials of
 ///   its own, i.e. where it is reached with the caller's own IAM identity.
 ///
-/// These THREE are the flags BOTH reads report, and no other is filled in here: the document
-/// is reference data a client branches on, so a flag the service does not publish is not
-/// written under a value of this emulator's own. A read of ONE type reports one flag more,
-/// beside the options it answers for that type ([`described_capabilities`]).
+/// These THREE are the flags the catalog publishes for a connector the service SHIPS, and no
+/// other is filled in here: the document is reference data a client branches on, so a flag the
+/// service does not publish is not written under a value of this emulator's own. A connector an
+/// account REGISTERED carries one flag more, which its registration is what states
+/// ([`registered_connector_capabilities`]).
 #[must_use]
 pub fn reported_capabilities(
     supported_authentication_types: Vec<String>,
@@ -141,18 +142,20 @@ pub fn reported_capabilities(
     }
 }
 
-/// The same capabilities as a read of ONE connection type reports them: the flags of the
-/// summary ([`reported_capabilities`]) and, beside them, whether the connector RETRIEVES the
+/// The capabilities of a connector an account REGISTERED: the flags every connection type
+/// carries ([`reported_capabilities`]) and, beside them, whether the connector RETRIEVES the
 /// resources of its source — enumerates the entities reachable through it, rather than
-/// reading the one entity a job names. This service holds a route to no connector's
-/// resources, so nothing is reported as retrieving them, for the same reason nothing is
-/// reported as supporting a proxy of the caller's.
+/// reading the one entity a job names.
 ///
-/// The flag belongs to the READ of one type and not to the summary a listing answers: the
-/// brief is what a client filters the types by, where this is one of the options a read of
-/// the one type it picked reports.
+/// The flag belongs to a REGISTERED connector alone, because a registration is what declares
+/// how the connector's entities are retrieved (`RegisterConnectionTypeRequest$RestConfiguration`,
+/// "HTTP request and response configuration, validation endpoint, and ENTITY configurations
+/// for REST based data source"): the catalog of connectors the service ships publishes no such
+/// flag, so neither read of one reports it. This service holds a route to no connector's
+/// resources, so a registered connector is reported as retrieving none, for the same reason
+/// nothing is reported as supporting a proxy of the caller's.
 #[must_use]
-pub fn described_capabilities(capabilities: Capabilities) -> Capabilities {
+pub fn registered_connector_capabilities(capabilities: Capabilities) -> Capabilities {
     Capabilities {
         supports_resource_retrieval: Some(false),
         ..capabilities
@@ -311,7 +314,10 @@ pub fn describe_connection_type(connection_type: &str) -> Option<ConnectionTypeD
     Some(ConnectionTypeDetails {
         connection_type: summary.connection_type,
         description: summary.description,
-        capabilities: described_capabilities(capabilities),
+        // A connector the service ships is published with the flags the catalog publishes for
+        // it and no other, which are the ones its brief carries too
+        // ([`reported_capabilities`]).
+        capabilities,
         connection_properties: at_connection_creation(
             family.connection_properties(takes_stored_credentials(entry.authentication_types)),
         ),
@@ -592,6 +598,12 @@ impl ConnectionFamily {
                     "The tenant of the data source this connection reaches, where the source \
                      serves more than one.",
                 ),
+                // A connection reached by REST requests reaches the source, and the secret
+                // holding its credentials, as a ROLE rather than as the caller — which is a
+                // property of the create for every such type, a connector the service ships
+                // included, exactly as it is for one an account registered
+                // ([`RegisteredConnectionTypeEntry::connection_property_descriptors`]).
+                role_arn_property(),
             ],
             Self::ViewValidationRedshift => vec![
                 optional_input(
@@ -757,26 +769,26 @@ impl ConnectionFamily {
     /// ([`Self::physical_placement_required`]).
     pub fn physical_connection_requirements(self) -> HashMap<String, Property> {
         let required = self.physical_placement_required();
-        let describe = |name: &str, description: &str| {
+        let describe = |name: &str| {
             let placement = if required {
-                required_input(name, description)
+                required_input(name, name)
             } else {
-                optional_input(name, description)
+                optional_input(name, name)
             };
             // The catalog publishes no label of its own for a placement: what the value is,
             // is the member of the modelled `PhysicalConnectionRequirements` structure it is
             // keyed by, so the label is that member's own name.
             labelled(placement, name)
         };
-        // What each placement IS, as that member's own documentation states it
-        // (`smithy_query shape=PhysicalConnectionRequirements`).
+        // What each placement IS, as the catalog publishes it: the member of
+        // `PhysicalConnectionRequirements` the placement is keyed by, which is the whole of
+        // what the catalog states about it — the placements are the one part of the document
+        // the catalog describes by naming, so the description is that name and not a sentence
+        // composed about it.
         property_map(vec![
-            describe("SubnetId", "The subnet ID used by the connection."),
-            describe(
-                "SecurityGroupIdList",
-                "The security group ID list used by the connection.",
-            ),
-            describe("AvailabilityZone", "The connection's Availability Zone."),
+            describe("SubnetId"),
+            describe("SecurityGroupIdList"),
+            describe("AvailabilityZone"),
         ])
     }
 
@@ -1191,11 +1203,14 @@ pub fn role_arn_property() -> Property {
     role
 }
 
-/// The pattern the catalog publishes for a role: the ARN of an IAM role, in any partition
-/// the catalog admits, whose account field may be empty or an account id, followed by the
-/// path and the name the role was created under.
+/// The pattern the catalog publishes for a role: the ARN of an IAM resource of the account,
+/// in any partition the catalog admits, whose region and account fields may be empty or
+/// stated, followed by the resource type and the path and name the resource was created under
+/// — the same form the catalog states every ARN-valued property of this document in
+/// ([`SECRET_ARN_PATTERN`]), so a role carrying a path or a stated region field is admitted
+/// rather than refused.
 const ROLE_ARN_PATTERN: &str =
-    r"^(arn:(?:aws|aws-cn|aws-us-gov|aws-eusc|aws-iso-e):iam::\d{0,12}:role\/[\w+=,.@\-\/]+)$";
+    r"^(arn:(?:aws|aws-cn|aws-us-gov|aws-eusc|aws-iso-e):iam:[\w\d-]*:\d{0,12}:[\w\d-]*\/?[\w\d-]*)(\/.*)?.*$";
 
 /// What the role property IS, as the catalog publishes the descriptor: the role of the
 /// caller's own account the service reaches the source, the secret holding its credentials
@@ -1220,20 +1235,25 @@ const ENTITY_NAME_DESCRIPTION: &str = "Select your datastore entity";
 /// declaration is the member `ConnectionPropertiesConfiguration$Url`.
 pub const BASE_URL_PROPERTY: &str = "URL";
 
-/// What the base URL property IS, as that member's own documentation states it
-/// (`smithy_query shape=ConnectionPropertiesConfiguration member=Url`): a declaration states
-/// no prose of its own (`ConnectorProperty` has no such member), so the prose is the
-/// catalog's.
-const BASE_URL_DESCRIPTION: &str =
-    "The base instance URL for the endpoint that this connection type will connect to.";
+/// What the base URL property IS, as the catalog publishes the descriptor: the base address a
+/// connection of a REST-reached type is created with. A declaration states no prose of its own
+/// (`ConnectorProperty` has no such member), so the prose is the catalog's published text for
+/// the key and not a sentence composed about the declaration.
+const BASE_URL_DESCRIPTION: &str = "baseUrl to be used for connecting to the REST Connection \
+                                    type.";
 
 /// What the base URL validation requires of the value: a URL, stated the way the catalog
 /// states the form of an ARN-valued property ([`ARN_VALIDATION_DESCRIPTION`]).
-const BASE_URL_VALIDATION_DESCRIPTION: &str = "Entry must be in URL format";
+const BASE_URL_VALIDATION_DESCRIPTION: &str = "Entry must be in valid url format";
 
-/// The pattern the base URL is matched against: the address of an endpoint reached over
-/// HTTPS, which is what a REST source's API is reached over.
-const BASE_URL_PATTERN: &str = r"^https:\/\/[^\s]+$";
+/// The pattern the base URL is matched against: the address of an endpoint reached over HTTPS
+/// — which is what a REST source's API is reached over — whose authority carries no embedded
+/// credentials, whose port, where it states one, is one of the ports an HTTPS endpoint is
+/// served on, and whose host and path may carry the `{placeholder}` a connector's own template
+/// fills in. No part of the address may carry white space, which a line break is, so a value
+/// cannot smuggle a second request line into the address.
+const BASE_URL_PATTERN: &str =
+    r"^https:\/\/[\w\d\-\.\{\}]+(:(443|8443|9443))?(\/[^\s@]*)?$";
 
 /// The base URL descriptor of a REST-reached type, carrying the published key, prose and
 /// value form over `declared` — the declaration a registration stated, which says whether the

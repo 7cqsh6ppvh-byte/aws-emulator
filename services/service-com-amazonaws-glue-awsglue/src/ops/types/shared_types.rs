@@ -3010,10 +3010,11 @@ pub struct Capabilities {
     pub supports_catalog_federation: Option<bool>,
     pub supports_custom_http_proxy: Option<bool>,
     pub supports_service_managed_authorization: Option<bool>,
-    /// Whether the connector retrieves the resources of its source, which a read of ONE
-    /// connection type reports beside the three flags a listing's brief carries. Filled by
-    /// `crate::state::described_capabilities`, so the brief and the read cannot report it
-    /// differently.
+    /// Whether the connector retrieves the resources of its source, which a read of a
+    /// connection type an account REGISTERED reports beside the three flags the catalog
+    /// publishes for every type. Filled by
+    /// `crate::state::registered_connector_capabilities`, so the one read that reports it
+    /// cannot report it differently.
     pub supports_resource_retrieval: Option<bool>,
     pub __type: Option<String>,
 }

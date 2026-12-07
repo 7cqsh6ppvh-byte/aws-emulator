@@ -66,14 +66,16 @@ here is a stub, because the value is written by its own generated type.
 - **What AWS does**: both connection-type reads answer the supported authentication types,
   data operations and compute environments beside the first three flags, which a client reads
   to learn whether a connection of the type can be queried through a federated catalog,
-  routed through a proxy of the caller's, or authorized by the service itself. A read of ONE
-  type answers a fourth beside them — whether the connector retrieves the resources of its
-  source — which the brief a LISTING answers does not carry. The recorded catalog carries
-  exactly these four and no other flag, so nothing else is declared here.
-- **Where they are filled**: `crate::state::reported_capabilities` for the three a brief and
-  a read share, from the three lists and from what this service can do with such a
-  connection, and `crate::state::described_capabilities` for the fourth, which only the read
-  of one type goes through — see their own documentation.
+  routed through a proxy of the caller's, or authorized by the service itself. A read of a
+  type an account REGISTERED answers a fourth beside them — whether the connector retrieves
+  the resources of its source — which a registration's own REST configuration is what states;
+  the catalog of connectors the service ships publishes no such flag, so neither read of one
+  carries it. The recorded catalog carries exactly these four and no other flag, so nothing
+  else is declared here.
+- **Where they are filled**: `crate::state::reported_capabilities` for the three the catalog
+  publishes for every type, from the three lists and from what this service can do with such a
+  connection, and `crate::state::registered_connector_capabilities` for the fourth, which only
+  a read of a registered type goes through — see their own documentation.
 
 ## The publication of a connection type on a read of ONE type
 
