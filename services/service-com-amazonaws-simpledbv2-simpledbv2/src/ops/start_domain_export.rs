@@ -330,7 +330,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
 
             let export_id = store.fresh_id();
-            let record = crate::state::StoredExport {
+            let mut record = crate::state::StoredExport {
                 export_arn: crate::state::export_arn(&region, &input.domain_name, &export_id),
                 export_id,
                 client_token,
@@ -344,6 +344,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 s3_bucket_owner: input.s3_bucket_owner,
                 export_manifest: None,
                 export_data_cutoff_time: None,
+                // The instant the export's data is really captured is the one the items
+                // are serialized at, a few lines below; until then the record carries the
+                // instant the request arrived, so this is never unset.
+                data_snapshot_at: now,
                 failure_code: None,
                 failure_message: None,
                 in_progress_due_at: now
@@ -377,6 +381,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // slept for: the export's STATUS moves on the clock as before, while its data
             // is in the bucket from the moment the start that asked for it has answered.
             let destination = crate::state::domain_export_run::ExportDestination::of(&record);
+            // The instant the exported data is a SNAPSHOT of, which is the only instant
+            // the bytes written below are a statement about: this store is locked across
+            // this line and the read beneath it, so no write can land into the domain
+            // between them, and nothing re-reads the domain afterwards. It is what the
+            // finished export publishes as its data cutoff
+            // (`crate::state::StoredExport::settle`).
+            record.data_snapshot_at = ::std::time::SystemTime::now();
             let objects = store
                 .domain(&record.domain_name)
                 .map(|domain| crate::state::domain_export_run::export_objects(&record, domain))

@@ -425,6 +425,7 @@ mod tests {
             s3_bucket_owner: None,
             export_manifest: None,
             export_data_cutoff_time: None,
+            data_snapshot_at: now,
             failure_code: None,
             failure_message: None,
             in_progress_due_at: now + Duration::from_millis(1),

@@ -201,8 +201,18 @@ pub struct StoredExport {
     pub s3_bucket_owner: Option<String>,
     /// Set when the export reaches `SUCCEEDED`.
     pub export_manifest: Option<String>,
-    /// Set when the export reaches `SUCCEEDED`.
+    /// Set when the export reaches `SUCCEEDED`, off [`Self::data_snapshot_at`].
     pub export_data_cutoff_time: Option<SystemTime>,
+    /// The instant this export's data was CAPTURED: when the exported domain's items
+    /// were read off the store and serialized into the bytes the export carries
+    /// ([`domain_export_run::export_objects`]).
+    ///
+    /// The bytes are never re-read afterwards, so this is the only instant the export's
+    /// contents are a statement about: every write the domain took before it is in them,
+    /// and no write after it can be. That is why it — and not any later instant the
+    /// lifecycle reaches — is what a finished export publishes as its data cutoff
+    /// ([`Self::settle`]).
+    pub data_snapshot_at: SystemTime,
     /// Set when the export reaches `FAILED`: the Amazon S3 answer its own run was
     /// refused with ([`domain_export_run`]). An export whose data was written has no
     /// failure to report, so the honest answer for both failure members is absent.
@@ -239,9 +249,12 @@ impl StoredExport {
             self.export_status = STATUS_SUCCEEDED.to_string();
             self.export_manifest = Some(self.reported_manifest_key());
             // "All data inserted or modified before this time will be present in the
-            // exported data": the cutoff is the instant the export finished, which is
-            // when the clock made the move due, not when somebody looked.
-            self.export_data_cutoff_time = Some(self.succeeded_due_at);
+            // exported data": the only instant the export's own bytes satisfy that of is
+            // the instant those bytes were read off the domain ([`Self::data_snapshot_at`]).
+            // A later instant — the one the clock made this move due at, or the one
+            // somebody looked at — would promise a client items the export's data cannot
+            // hold, because nothing re-reads the domain after the snapshot.
+            self.export_data_cutoff_time = Some(self.data_snapshot_at);
         }
     }
 

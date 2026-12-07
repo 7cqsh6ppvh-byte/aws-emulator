@@ -1243,6 +1243,7 @@ async fn a_start_past_the_store_ceiling_is_refused() {
                 s3_bucket_owner: None,
                 export_manifest: None,
                 export_data_cutoff_time: None,
+                data_snapshot_at: now,
                 failure_code: None,
                 failure_message: None,
                 in_progress_due_at: now + IN_PROGRESS_SPAN,
