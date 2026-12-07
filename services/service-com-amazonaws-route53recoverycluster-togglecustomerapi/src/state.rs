@@ -48,9 +48,19 @@
 //! this service serves exists from the moment the resource does. So a caller that
 //! creates a routing control and toggles it straight away is served, and one whose
 //! resource the control plane has deleted is not.
+//!
+//! WHICH of them one request addresses is narrower still, because this is a CLUSTER
+//! endpoint API: a request that reached a cluster's own published endpoint
+//! ([`crate::service::cluster_endpoint`]) is about that cluster, so the resources this
+//! endpoint reports for it are the ones that cluster hosts and no other
+//! ([`DataPlane::routing_controls_in`], [`DataPlane::holds_control_panel`]).
 
 use std::collections::BTreeMap;
 use std::sync::MutexGuard;
+
+/// The cluster whose endpoint a request reached this API at, which is what decides which of
+/// the registry's resources this endpoint serves.
+use crate::service::cluster_endpoint::AddressedCluster;
 
 /// The recovery-control **config** crate: the control plane that creates every resource
 /// this data plane serves. Its store is the registry read here, through the shared
@@ -201,9 +211,26 @@ impl DataPlane<'_> {
             .map(|record| self.project(record))
     }
 
-    /// Whether the control plane holds a control panel under `arn`.
-    pub fn holds_control_panel(&self, arn: &str) -> bool {
-        self.registry.control_panels.contains_key(arn)
+    /// Whether the control plane holds a control panel under `arn` that the cluster
+    /// endpoint this request reached hosts.
+    ///
+    /// `addressed` is the cluster whose endpoint the request was sent to
+    /// ([`crate::service::cluster_endpoint::AddressedCluster`]): a panel hosted on another
+    /// cluster is served at THAT cluster's endpoint and not at this one, so it is as
+    /// unknown here as a panel the control plane never minted. A request that named no
+    /// cluster was not addressed to a cluster endpoint at all, and then every panel the
+    /// registry holds answers.
+    pub fn holds_control_panel(
+        &self,
+        addressed: Option<AddressedCluster<'_>>,
+        arn: &str,
+    ) -> bool {
+        self.registry
+            .control_panels
+            .get(arn)
+            .is_some_and(|panel| {
+                addressed.is_none_or(|cluster| cluster.hosts(&panel.cluster_arn))
+            })
     }
 
     /// The cluster hosting the control panel that hosts `arn`, if that routing control
@@ -215,19 +242,30 @@ impl DataPlane<'_> {
             .map(|record| record.cluster_arn.as_str())
     }
 
-    /// The routing controls to report, in ARN order: every one the control plane holds,
-    /// or just those hosted in `control_panel_arn` when a filter is given.
+    /// The routing controls to report, in ARN order: the ones the cluster endpoint this
+    /// request reached hosts, narrowed to `control_panel_arn` when a filter is given.
+    ///
+    /// A cluster endpoint of this API serves ONE cluster — an unfiltered listing "lists all
+    /// the routing controls in the cluster" — so `addressed`, the cluster whose endpoint the
+    /// request was sent to, is what decides which routing controls are reported at all; a
+    /// request that named no cluster reached this emulator's own endpoint rather than a
+    /// cluster's, and is answered the account's whole set.
     ///
     /// The order is total, stable and ASCENDING, which is what lets
     /// `ListRoutingControls`' pages walk the set without repeats or omissions: a cursor
     /// naming one control's ARN is a position in this order, so a page resumes from it
     /// whether or not that control is still here.
-    pub fn routing_controls_in(&self, control_panel_arn: Option<&str>) -> Vec<RoutingControl> {
+    pub fn routing_controls_in(
+        &self,
+        addressed: Option<AddressedCluster<'_>>,
+        control_panel_arn: Option<&str>,
+    ) -> Vec<RoutingControl> {
         self.registry
             .routing_controls
             .values()
             .filter(|record| {
-                control_panel_arn.is_none_or(|panel| record.control_panel_arn == panel)
+                addressed.is_none_or(|cluster| cluster.hosts(&record.cluster_arn))
+                    && control_panel_arn.is_none_or(|panel| record.control_panel_arn == panel)
             })
             .map(|record| self.project(record))
             .collect()

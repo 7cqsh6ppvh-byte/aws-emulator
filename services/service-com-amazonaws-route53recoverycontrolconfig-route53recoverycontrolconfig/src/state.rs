@@ -17,11 +17,12 @@
 //!   projection ([`Store::routing_control_count`]).
 //! * `Cluster$ClusterEndpoints` — the data-plane addresses a client DIALS to get or set a
 //!   routing control state, so they are computed from the base URL this emulator is
-//!   reachable at, as the asking request's own context reports it
-//!   ([`cluster_endpoints`]). Stored once at create time they would name wherever the
-//!   emulator was reachable then, which is not where a later caller has to send its
-//!   request. Their ORDER is the cluster's own — [`ClusterRecord::home_region`] leads, see
-//!   [`cluster_endpoint_regions`] — so every read publishes the same order.
+//!   reachable at, as the asking request's own context reports it, with the cluster's own
+//!   identity in their path ([`cluster_endpoints`]). Stored once at create time they would
+//!   name wherever the emulator was reachable then, which is not where a later caller has
+//!   to send its request. Their ORDER is the cluster's own —
+//!   [`ClusterRecord::home_region`] leads, see [`cluster_endpoint_regions`] — so every read
+//!   publishes the same order.
 //!
 //! The refusals every handler shares are worded here as well, so two operations cannot
 //! say the same thing differently: the sentences a lookup, a reference and a dependent
@@ -190,6 +191,15 @@ pub fn status_at(due: Instant) -> &'static str {
 /// beneath AWS's own domain, which nothing here serves and which would send the call to
 /// the real service.
 ///
+/// An endpoint of a cluster belongs to THAT cluster: a client dials it to read and toggle
+/// the routing controls the cluster hosts, and the cluster API serves no other cluster
+/// there. On AWS the cluster's own identity is the first label of the host; here it is the
+/// PATH of the published address ([`cluster_endpoint_path`]), because every address this
+/// emulator can be dialled at is the one host it answers on — so what a client cannot
+/// carry in the host it carries in the path, and the data plane reads back out of it which
+/// cluster the request was addressed to
+/// ([`cluster_addressed_by_path`]).
+///
 /// The model names no hostname of its own, and the cluster data plane this emulator serves
 /// is served at that one base for every Region label, so the five entries differ in
 /// `Region` alone: AWS documents a cluster as "a set of five redundant Regional endpoints"
@@ -207,12 +217,65 @@ pub fn status_at(due: Instant) -> &'static str {
 /// is published as the client must dial it rather than trimmed into the pattern and left
 /// unreachable. Every other base — a name, an IPv4 address, with or without a port — is
 /// inside both the pattern and the `@length 1..128`.
-pub fn cluster_endpoints(endpoint_base: &str, home_region: &str) -> Vec<(String, String)> {
-    let endpoint = endpoint_base.trim_end_matches('/');
+pub fn cluster_endpoints(
+    endpoint_base: &str,
+    home_region: &str,
+    cluster_arn: &str,
+) -> Vec<(String, String)> {
+    let endpoint = format!(
+        "{}{}",
+        endpoint_base.trim_end_matches('/'),
+        cluster_endpoint_path(cluster_arn)
+    );
     cluster_endpoint_regions(home_region)
         .into_iter()
-        .map(|region| (region.to_string(), endpoint.to_string()))
+        .map(|region| (region.to_string(), endpoint.clone()))
         .collect()
+}
+
+/// The path segment that names the cluster (data) plane on the one endpoint this emulator
+/// serves its whole surface at, behind the reserved namespace segment
+/// ([`::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE`]): the SigV4 signing
+/// name of the cluster API, which is the plane a client reaches by dialling a cluster
+/// endpoint.
+pub const CLUSTER_DATA_PLANE_SEGMENT: &str = "route53-recovery-cluster";
+
+/// The path a cluster's published data-plane endpoint carries, which is what names the
+/// cluster in it: `/_aws/route53-recovery-cluster/<cluster id>`.
+///
+/// The id is the cluster's own ([`resource_id`] of its ARN), so one address identifies one
+/// cluster, and [`cluster_addressed_by_path`] reads it back. Every character of it is
+/// inside `ClusterEndpoint$Endpoint`'s own `@pattern ^[A-Za-z0-9:.\/_-]*$`.
+#[must_use]
+pub fn cluster_endpoint_path(cluster_arn: &str) -> String {
+    format!(
+        "/{namespace}/{CLUSTER_DATA_PLANE_SEGMENT}/{id}",
+        namespace = ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE,
+        id = resource_id(cluster_arn),
+    )
+}
+
+/// The id of the cluster whose endpoint a request addressed to `path` was sent to — the one
+/// [`cluster_endpoint_path`] wrote into the published address — or `None` for a path that
+/// names no cluster endpoint of this plane, which is every request addressed to this
+/// emulator's own endpoint without naming one.
+///
+/// Read segment by segment, so a trailing slash or a path a client appended to the address
+/// it was handed still names the same cluster.
+#[must_use]
+pub fn cluster_addressed_by_path(path: &str) -> Option<&str> {
+    use ::service_common::data_plane_addressing::{first_segment, EMULATOR_PATH_NAMESPACE};
+
+    let (namespace, under_namespace) = first_segment(path)?;
+    if namespace != EMULATOR_PATH_NAMESPACE {
+        return None;
+    }
+    let (plane, under_plane) = first_segment(under_namespace)?;
+    if plane != CLUSTER_DATA_PLANE_SEGMENT {
+        return None;
+    }
+    let (cluster, _within_cluster) = first_segment(under_plane)?;
+    (!cluster.is_empty()).then_some(cluster)
 }
 
 /// One stored cluster.
@@ -272,7 +335,7 @@ impl ClusterRecord {
         Cluster {
             cluster_arn: Some(self.arn.clone()),
             cluster_endpoints: Some(
-                cluster_endpoints(endpoint_base, &self.home_region)
+                cluster_endpoints(endpoint_base, &self.home_region, &self.arn)
                     .into_iter()
                     .map(|(region, endpoint)| ClusterEndpoint {
                         endpoint: Some(endpoint),
@@ -1640,11 +1703,13 @@ mod tests {
                     record.network_type
                 );
                 let published = record.to_cluster(base);
+                let dialable = format!("{base}{}", cluster_endpoint_path(arn));
                 assert_eq!(
                     endpoint_values(&published),
-                    vec![base.to_string(); CLUSTER_ENDPOINT_REGIONS.len()],
+                    vec![dialable.clone(); CLUSTER_ENDPOINT_REGIONS.len()],
                     "case {case}: the published endpoints must stay the address the \
-                     emulator is reachable at"
+                     emulator is reachable at, naming this cluster, got {:?}",
+                    endpoint_values(&published)
                 );
                 assert_eq!(
                     record.deploy_due > was_due,

@@ -12,7 +12,9 @@
 //! retrieve a routing control state in the cluster",
 //! `smithy_query(query="doc",shape="ClusterEndpoint",member="Endpoint")`) — and the cluster
 //! data plane publishes no generic regional endpoint to fall back on, so a published host
-//! outside this process leaves the client with no way in at all. AWS documents a cluster as
+//! outside this process leaves the client with no way in at all. An endpoint belongs to the
+//! cluster that published it, whose identity it carries, so each address is this emulator's
+//! own with that cluster named in its path. AWS documents a cluster as
 //! "a set of five redundant Regional endpoints against which you can execute API calls to
 //! update or get the state of routing controls" (`smithy_query(query="doc",shape="Cluster")`
 //! on the recovery-control-config model), so the endpoints are REDUNDANT: each one serves the
@@ -57,6 +59,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_route53recoverycluster_togglecustomerapi::EmulatedService as ClusterDataPlane;
+use service_com_amazonaws_route53recoverycontrolconfig_route53recoverycontrolconfig::state::cluster_endpoint_path;
 use service_com_amazonaws_route53recoverycontrolconfig_route53recoverycontrolconfig::EmulatedService as RecoveryControlConfig;
 
 // An ARN travels to the config plane as one URI path segment, escaped the way an AWS SDK
@@ -439,11 +442,12 @@ async fn every_published_cluster_endpoint_serves_the_routing_control_data_plane(
             "case {case:?}: a cluster publishes one endpoint per supported Region, its own \
              Region first, got {endpoints:?}"
         );
+        let dialable = format!("{base}{}", cluster_endpoint_path(&cluster_arn));
         for (region, endpoint) in &endpoints {
             assert_eq!(
-                endpoint, base,
-                "case {case:?}: the endpoint published for {region} must be the address this \
-                 emulator is reachable at, got {endpoint:?}"
+                endpoint, &dialable,
+                "case {case:?}: the endpoint published for {region} must be this cluster's \
+                 address on the base this emulator is reachable at, got {endpoint:?}"
             );
             // The part a client puts in the `Host` header of the call it sends there: a
             // published address is only reachable if THAT names this emulator.

@@ -45,9 +45,15 @@ async fn update_cluster(
     .await
 }
 
-/// A cluster's endpoints as `Region|Endpoint` strings, so two clusters' published
-/// endpoints are comparable.
+/// The stand-in a cluster's own identity is compared under, since each cluster's published
+/// endpoints name THAT cluster: what has to match between two clusters is everything else.
+const CLUSTER_ID_PLACEHOLDER: &str = "<cluster id>";
+
+/// A cluster's endpoints as `Region|Endpoint` strings, with the cluster's own id replaced
+/// by [`CLUSTER_ID_PLACEHOLDER`], so two clusters' published endpoints are comparable.
 fn endpoint_templates(cluster: &Value) -> Vec<String> {
+    let arn = cluster["ClusterArn"].as_str().unwrap_or_default();
+    let id = arn.rsplit('/').next().unwrap_or_default();
     cluster["ClusterEndpoints"]
         .as_array()
         .cloned()
@@ -56,6 +62,11 @@ fn endpoint_templates(cluster: &Value) -> Vec<String> {
         .map(|endpoint| {
             let region = endpoint["Region"].as_str().unwrap_or_default();
             let url = endpoint["Endpoint"].as_str().unwrap_or_default();
+            let url = if id.is_empty() {
+                url.to_string()
+            } else {
+                url.replace(id, CLUSTER_ID_PLACEHOLDER)
+            };
             format!("{region}|{url}")
         })
         .collect()

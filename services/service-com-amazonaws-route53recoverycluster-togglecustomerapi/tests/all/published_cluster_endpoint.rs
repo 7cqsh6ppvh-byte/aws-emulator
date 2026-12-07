@@ -10,7 +10,9 @@
 //! Region when you want to set or retrieve a routing control state in the cluster", and
 //! the cluster API publishes no generic regional endpoint a client could use instead. An
 //! address naming a host outside this process would leave the emulator (or resolve
-//! nowhere), and no routing control could be read or toggled through it at all.
+//! nowhere), and no routing control could be read or toggled through it at all. The address
+//! names the cluster it belongs to, which is how the data plane knows which cluster a
+//! request reached it about (`crate::cluster_scoped_listing` is that rule's own suite).
 //!
 //! The rows span the bases an emulator is reachable at and every `NetworkType` the
 //! config plane's model declares, and each row drives the whole sequence: discover, read
@@ -19,6 +21,7 @@
 //! `tests/all/cluster_endpoint_addressing.rs`.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_route53recoverycontrolconfig_route53recoverycontrolconfig::state::cluster_endpoint_path;
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::common::{
@@ -153,10 +156,11 @@ async fn the_published_cluster_endpoint_serves_the_routing_control_data_plane() 
 
             // Step one of the documented path: ask the cluster where its data plane is.
             let endpoint = published_endpoint(&router, &cluster_arn, REGION, &case).await;
+            let expected = format!("{base}{}", cluster_endpoint_path(&cluster_arn));
             assert_eq!(
-                endpoint, *base,
-                "case {case}: the cluster must publish the address this emulator is \
-                 reachable at, got {endpoint:?}"
+                endpoint, expected,
+                "case {case}: the cluster must publish its own address on the base this \
+                 emulator is reachable at, got {endpoint:?}"
             );
 
             // Step two: send the state calls there. A newly created routing control is

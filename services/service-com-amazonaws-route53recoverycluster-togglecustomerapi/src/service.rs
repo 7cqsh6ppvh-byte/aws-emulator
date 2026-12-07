@@ -50,6 +50,9 @@ pub mod audit;
 /// Whether IAM lets a request perform the action it asks for: the decision every operation
 /// of this API takes before it reads a routing control or moves a switch.
 pub mod authorization;
+/// WHICH cluster's endpoint a request reached this API at, which is the cluster the
+/// resources it reports are hosted on.
+pub mod cluster_endpoint;
 /// The HTTP status this API answers a modelled failure with.
 pub mod error_status;
 /// The modelled refusals this API's handlers construct, each shaped and worded in one place.

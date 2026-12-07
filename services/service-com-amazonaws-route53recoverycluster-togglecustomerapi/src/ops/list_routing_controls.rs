@@ -6,6 +6,16 @@
 //! `crate::state` — in ARN order, filtered by `ControlPanelArn` when one is given. This
 //! is the ONLY file to touch for this operation.
 //!
+//! WHICH routing controls an unfiltered call reports is decided by WHERE it was sent: the
+//! model scopes this listing to one cluster ("Otherwise, it lists all the routing controls
+//! in the cluster"), and a client reaches this plane at an endpoint of one cluster
+//! ("You access one of the endpoints for the cluster…"). So a call that reached a cluster's
+//! own published endpoint reports the routing controls THAT cluster hosts and no other, and
+//! a `ControlPanelArn` naming a panel of another cluster is as unknown here as one nothing
+//! was minted for — which cluster an endpoint belongs to is read from the request's own
+//! address ([`crate::service::cluster_endpoint`]). A call that named no cluster reached this
+//! emulator's own endpoint rather than a cluster's, and is answered the account's set.
+//!
 //! Paging honours `MaxResults` and `NextToken`: the token is an opaque, versioned
 //! encoding of the filter it was issued for plus the routing control the next page
 //! starts at, so issuing a page writes no state and the pages walk the whole set
@@ -283,12 +293,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
+        // WHICH cluster this listing is about: the one whose endpoint the request was sent
+        // to, read from the request's own address before any store is consulted. A cluster
+        // endpoint of this API serves its own cluster, so that is the set reported here —
+        // the account's whole set only for a request that named no cluster, which reached
+        // this emulator's own endpoint rather than a cluster's.
+        let addressed = crate::service::cluster_endpoint::AddressedCluster::of(ctx.parts());
+
         // One read under the state guards; nothing here writes.
         let plane = stores.lock();
 
         let filter = input.control_panel_arn.as_deref();
         if let Some(control_panel_arn) = filter {
-            if !plane.holds_control_panel(control_panel_arn) {
+            if !plane.holds_control_panel(addressed, control_panel_arn) {
                 return Err(ListRoutingControlsErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
                         message: crate::state::control_panel_not_found_message(control_panel_arn),
@@ -300,7 +317,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let controls = plane.routing_controls_in(filter);
+        let controls = plane.routing_controls_in(addressed, filter);
 
         let offset = match input.next_token.as_deref() {
             None => 0,

@@ -45,6 +45,9 @@ service-com-amazonaws-route53recoverycontrolconfig-route53recoverycontrolconfig 
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# One integration-test target rooted at `tests/all/main.rs`: `automod` declares every
+# `tests/all/<name>.rs` beside it as a suite, so adding one is adding a file.
+automod = { workspace = true }
 sha2 = { workspace = true }
 # Mounted BESIDE this service in `tests/all/`: the IAM and STS services, whose stores hold
 # the role, its policies and the session the authorization suite's callers present.

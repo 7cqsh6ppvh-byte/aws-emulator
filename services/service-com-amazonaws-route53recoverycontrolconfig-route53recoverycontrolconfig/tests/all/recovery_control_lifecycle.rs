@@ -26,6 +26,7 @@
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_route53recoverycontrolconfig_route53recoverycontrolconfig::state::cluster_endpoint_path;
 use smithy_server_runtime::MultiServiceRouter;
 
 // The HTTP harness every suite in this target shares.
@@ -152,17 +153,22 @@ async fn create_persists_the_cluster_and_describe_answers_the_same_body() {
              Region first, got {regions:?}"
         );
         // `Endpoint` is the address a client SENDS a routing-control state call to, so
-        // every entry is the base this emulator is reachable at — the Region label it is
-        // published under is `Region`, not part of the address. The whole rule, over
-        // several bases, is `crate::cluster_endpoint_addressing`.
+        // every entry is an address on the base this emulator is reachable at, naming THIS
+        // cluster — the Region label it is published under is `Region`, not part of the
+        // address. The whole rule, over several bases, is
+        // `crate::cluster_endpoint_addressing`.
+        let dialable = format!(
+            "{}{}",
+            smithy_server_runtime::UNSERVED_URL_BASE,
+            cluster_endpoint_path(&arn)
+        );
         for endpoint in &endpoints {
             let url = endpoint["Endpoint"].as_str().unwrap_or_default();
             let region = endpoint["Region"].as_str().unwrap_or_default();
             assert_eq!(
-                url,
-                smithy_server_runtime::UNSERVED_URL_BASE,
-                "case {name}: the endpoint for {region} must be the base this emulator is \
-                 reachable at, got {url:?}"
+                url, dialable,
+                "case {name}: the endpoint for {region} must be this cluster's address on \
+                 the base this emulator is reachable at, got {url:?}"
             );
         }
 

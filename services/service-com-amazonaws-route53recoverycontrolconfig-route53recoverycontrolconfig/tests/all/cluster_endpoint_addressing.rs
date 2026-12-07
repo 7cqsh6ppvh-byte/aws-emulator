@@ -7,9 +7,12 @@
 //! when you want to set or retrieve a routing control state in the cluster",
 //! `smithy_query(query="doc",shape="ClusterEndpoint",member="Endpoint")`), and the cluster
 //! data plane has no generic regional endpoint to fall back on — so every entry a cluster
-//! publishes is the base URL THIS emulator is reachable at, under each of the Region
-//! labels a cluster is reachable by, on `CreateCluster`, `DescribeCluster`,
-//! `ListClusters` and `UpdateCluster` alike.
+//! publishes is an address on the base URL THIS emulator is reachable at, naming THAT
+//! cluster, under each of the Region labels a cluster is reachable by, on `CreateCluster`,
+//! `DescribeCluster`, `ListClusters` and `UpdateCluster` alike. An endpoint belongs to one
+//! cluster — it is where that cluster's routing controls are read and toggled — so the
+//! address carries the cluster's own identity in its path, which is what the data plane
+//! reads back out of a request to tell which cluster it is about.
 //!
 //! The second rule, the one the ORDER suite below states: a cluster publishes the entry
 //! for its OWN Region — the Region it was created in and is addressed on — first, and the
@@ -24,6 +27,7 @@
 //! AWS one above all — would pass against at most one row.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_route53recoverycontrolconfig_route53recoverycontrolconfig::state::cluster_endpoint_path;
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::common::{call, call_in_region, create_cluster, enc, router_at, REGION};
@@ -32,7 +36,7 @@ use super::recovery_control_lifecycle::published_endpoint_regions;
 /// One base URL an emulator can be reachable at, as
 /// `smithy_server_runtime::OperationContext::endpoint` reports it to a handler.
 struct BaseCase {
-    /// The base itself. Every published endpoint must be exactly this.
+    /// The base itself. Every published endpoint must be an address on it.
     base: &'static str,
     /// Whether the base is written only with the characters the modelled
     /// `__stringMin1Max128PatternAZaZ09` admits (`@pattern ^[A-Za-z0-9:.\/_-]*$`, via
@@ -92,13 +96,22 @@ fn published(cluster: &Value) -> Vec<(String, String)> {
 }
 
 /// What a cluster reachable at `base`, created in `home_region`, must publish: one entry
-/// per supported Region label, each naming that one base, led by the entry for the
-/// cluster's own Region.
-fn expected(base: &str, home_region: &str) -> Vec<(String, String)> {
+/// per supported Region label, each naming that one base with the cluster's own identity
+/// in its path, led by the entry for the cluster's own Region.
+fn expected(base: &str, home_region: &str, cluster_arn: &str) -> Vec<(String, String)> {
+    let endpoint = format!("{base}{}", cluster_endpoint_path(cluster_arn));
     published_endpoint_regions(home_region)
         .iter()
-        .map(|region| ((*region).to_string(), base.to_string()))
+        .map(|region| ((*region).to_string(), endpoint.clone()))
         .collect()
+}
+
+/// The `ClusterArn` of a `Cluster` body.
+fn cluster_arn(cluster: &Value) -> String {
+    cluster["ClusterArn"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// Whether `value` is written only with the characters
@@ -113,12 +126,13 @@ fn inside_endpoint_pattern(value: &str) -> bool {
 /// `home_region` is the Region the cluster was created in, whose entry leads.
 fn check(cluster: &Value, base: &str, home_region: &str, case: &str, operation: &str) {
     let entries = published(cluster);
+    let arn = cluster_arn(cluster);
     assert_eq!(
         entries,
-        expected(base, home_region),
-        "case {case:?}: {operation} must publish the base this emulator is reachable at \
-         ({base}) under each Region label, the cluster's own Region ({home_region}) \
-         first, got {entries:?}"
+        expected(base, home_region, &arn),
+        "case {case:?}: {operation} must publish an address on the base this emulator is \
+         reachable at ({base}) naming this cluster ({arn}), under each Region label, the \
+         cluster's own Region ({home_region}) first, got {entries:?}"
     );
     for (region, endpoint) in &entries {
         assert!(
