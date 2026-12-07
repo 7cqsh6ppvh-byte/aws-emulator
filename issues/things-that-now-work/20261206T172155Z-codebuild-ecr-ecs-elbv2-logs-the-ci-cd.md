@@ -35,3 +35,35 @@ Actual: DNSName is '<name>-<id>.<region>.elb.localhost:<port>' and is refused: '
 2. Deploy an ECS service off that image behind an ELBv2 application load balancer with a listener and target group.
 3. Read DNSName from DescribeLoadBalancers and GET 'http://<DNSName>/'.
 4. The announced host is on the unserved <region>.elb.localhost zone and embeds a port, so the fetch cannot be performed.
+
+## Resolution
+
+Cause 1 of 1 — the published `DNSName` — is closed. The two recorded checks of this heading are NOT
+passing yet: they now exhaust the harness's own 60 s budget inside one of their polls, with no step
+captured, and what the circuit-breaker scenario still needs is named at the end of this section.
+
+The address a load balancer publishes is no longer a name nothing here resolves: `DNSName` is the
+`host:port` of the socket this emulator opened for THAT load balancer, whose host names the interface
+the core binds its listeners on. The derivation is the create's
+(`services/service-com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10/src/ops/create_load_balancer.rs`,
+which publishes the socket's served authority); it is stored on the record and a read reports it
+verbatim (`state.rs`, `LoadBalancerRecord::to_shape`) — so the Elastic Load Balancing name form over
+the loopback zone is published only by an engine that vends no listener at all, which has no dialable
+address of any kind to hand out.
+
+What was missing was a test holding it there end to end, which
+`core/router/tests/all/alb_published_address_names_its_own_load_balancer.rs` now is: two load
+balancers of one emulator, one of each `Scheme`, each in front of an ECS service of its own. Per row
+the published value is asserted to be a `host:port` on the interface this emulator is bound on, a
+later `DescribeLoadBalancers` is asserted to report that very value, and the value is then dialled —
+carried as the request's `Host`, on the port it names — and answers the bytes of the service behind
+its OWN listener and nothing of the other row's. A value naming no host of this emulator, or one host
+shared by every load balancer, fails that suite.
+
+STILL FAILING, and not from this cause: both recorded checks exhaust the 60 s harness budget inside
+one of their own polls with no step captured, so the replay can place the failure on no cause. The
+circuit-breaker half of the second scenario — a revision that fails the TARGET GROUP's health check
+having its rollout failed and rolled back — is a capability Amazon ECS does not have here
+(`…-ecs-…/src/state/load_balancer_target_health.rs` records only whether the registration EXISTS,
+"whatever health the load balancer's checks have since found for it"), and open issue
+20261105T082918Z-codebuild-ecr-ecs-elbv2-logs-the-circuit-breaker.md names exactly that fix.
