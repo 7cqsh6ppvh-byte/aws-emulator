@@ -861,6 +861,87 @@ async fn a_chain_whose_loop_is_made_by_a_mapped_host_header_is_bounded() {
     );
 }
 
+/// The same bound holds where the two readings of "which endpoint is this request delivered
+/// to" DISAGREE: the `uri` names a stage of this plane, and the integration maps onto `host` a
+/// value this emulator publishes nothing on. Which endpoint a request is delivered to is read
+/// off its own TARGET before the header it carries (RFC 9112's absolute-form rule, which
+/// `service_common::data_plane_addressing::addressed_authority` is this tree's one reading of),
+/// so such a request is delivered back to this plane whatever its header says — and it is
+/// therefore served by RE-ENTERING this plane, which is what carries the hop count. Deciding
+/// that on the HEADER would call it an onward request, and the transport would deliver it back
+/// in through the claim with the count reset: a chain nothing bounds, from one caller request.
+///
+/// The two rows differ only in whether the `uri` names this plane's own stage, so what they
+/// tell apart is the delivery address rather than the mapping.
+#[tokio::test]
+async fn a_chain_whose_mapped_host_hides_a_uri_naming_this_plane_is_bounded() {
+    let gateway = Gateway::new();
+    let other = backend(&gateway).await;
+
+    // One api whose `uri` names its OWN stage — the loop — and one whose `uri` names another
+    // api's stage, both mapping onto `host` the same value nothing here serves.
+    let (api, root) = create_api(&gateway, "passed-through-hidden-loop").await;
+    put_method(
+        &gateway,
+        &api,
+        &root,
+        "GET",
+        json!({ "authorizationType": "NONE" }),
+    )
+    .await;
+    put_integration(
+        &gateway,
+        &api,
+        &root,
+        "GET",
+        json!({
+            "type": "HTTP_PROXY",
+            "httpMethod": "GET",
+            "uri": format!("https://{host}/{FRONT_STAGE}/", host = api_host(&api)),
+            // A host nothing in this emulator serves: it is the header the backend would
+            // read, and it names no endpoint for the request to be delivered to.
+            "requestParameters": {
+                "integration.request.header.host": "'backend.example.com'",
+            },
+        }),
+    )
+    .await;
+    deploy(&gateway, &api, FRONT_STAGE).await;
+
+    let served = invoke_front(&gateway, &api, &[]).await;
+    assert_served(
+        "a uri naming this plane's own stage behind a mapped host that names nothing",
+        &served,
+        &Expect::NotPerformed,
+    );
+
+    // The same mapping over a `uri` naming ANOTHER api's stage: delivered there and served,
+    // which is what tells "the delivery address decided it" from "every mapping onto host
+    // makes the chain refuse".
+    let through = front(
+        &gateway,
+        "passed-through-hidden-hop",
+        json!({
+            "type": "HTTP_PROXY",
+            "httpMethod": "GET",
+            "uri": format!(
+                "https://{host}/{BACKEND_STAGE}/{BACKEND_PATH}",
+                host = api_host(&other)
+            ),
+            "requestParameters": {
+                "integration.request.header.host": "'backend.example.com'",
+            },
+        }),
+    )
+    .await;
+    let served = invoke_front(&gateway, &through, &[]).await;
+    assert_served(
+        "a uri naming another api's stage behind the same mapped host",
+        &served,
+        &Expect::PassedThrough,
+    );
+}
+
 /// The response header the header-setting backend below sets on EVERY answer it gives, and
 /// the value it sets: a browser's own `Access-Control-Allow-Origin`, which is the header a
 /// proxy integration passes through and a standard one carries only where the method declares

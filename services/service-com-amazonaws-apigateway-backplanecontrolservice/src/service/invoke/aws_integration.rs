@@ -1388,15 +1388,24 @@ fn unanswered(reason: &str) -> UnservedIntegration {
 /// One reading for every service this module calls, because it is the one rule
 /// `Integration$requestTemplates`, `Integration$passthroughBehavior` and
 /// `Integration$contentHandling` state between them, whatever wire form the rendered text is
-/// in.
+/// in. WHERE the conversion is performed is the template's to decide: a conversion into the
+/// text form is performed over the payload the template reads, so a template of an api that
+/// declares the request's media type binary renders that payload's base64 text — which is what
+/// carries a binary upload into the document an action's input is
+/// ([`super::content_handling::request_template_inputs`]).
 fn integration_request_body(
     integration: &GetIntegrationOutput,
     call: &MethodRequest,
 ) -> Result<Vec<u8>, UnservedIntegration> {
-    let body = match request_mapping(integration, call) {
-        RequestMapping::Mapped(template) => rendered_mapping_template(template, &call.inputs)
-            .map(|rendering| rendering.text.into_bytes())
-            .map_err(|reason| {
+    let stated = integration.content_handling.as_deref();
+    // The body, and the conversion that body is still to be carried in: a request template
+    // reads and renders TEXT, so a stated conversion INTO the text form is performed over the
+    // payload the template READS and is not applied again to its rendering
+    // ([`super::content_handling`]).
+    let (body, carried_in) = match request_mapping(integration, call) {
+        RequestMapping::Mapped(template) => {
+            let inputs = super::content_handling::request_template_inputs(stated, call);
+            let rendered = rendered_mapping_template(template, &inputs).map_err(|reason| {
                 // AWS's own sentence reaches the caller's log; the detail is traced.
                 ::tracing::warn!(
                     content_type = %call.media_type(),
@@ -1406,11 +1415,16 @@ fn integration_request_body(
                      renders"
                 );
                 UnservedIntegration {
-                    refusal: super::unrenderable_request_refusal(&call.inputs),
+                    refusal: super::unrenderable_request_refusal(&inputs),
                     reason: super::UNABLE_TO_TRANSFORM_REQUEST.to_string(),
                 }
-            })?,
-        RequestMapping::PassedThrough => call.inputs.payload.clone().unwrap_or_default(),
+            })?;
+            (
+                rendered.text.into_bytes(),
+                super::content_handling::after_a_request_template(stated),
+            )
+        }
+        RequestMapping::PassedThrough => (call.inputs.payload.clone().unwrap_or_default(), stated),
         RequestMapping::Unsupported => {
             return Err(UnservedIntegration {
                 refusal: UNSUPPORTED_MEDIA_TYPE,
@@ -1431,7 +1445,7 @@ fn integration_request_body(
     // backend the request is carried to.
     let body = super::content_handling::converted(
         body,
-        integration.content_handling.as_deref(),
+        carried_in,
         &call.media_type,
         Some(&call.media_type),
         &call.proxy.binary_media_types,

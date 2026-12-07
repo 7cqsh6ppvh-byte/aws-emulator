@@ -408,7 +408,14 @@ pub fn perform_integration(
         // performed through — the same exit its response template takes — rather than a
         // call served with a status and a body nothing produced.
         RequestMapping::Mapped(template) => {
-            let body = rendered_mapping_template(template, &call.inputs).map_err(|reason| {
+            // What the template READS is the payload in the form the integration's own
+            // `contentHandling` names for the form a template reads — text
+            // ([`content_handling::request_template_inputs`]).
+            let inputs = content_handling::request_template_inputs(
+                integration.content_handling.as_deref(),
+                call,
+            );
+            let body = rendered_mapping_template(template, &inputs).map_err(|reason| {
                 // The caller's log carries API Gateway's own sentence for the class; WHAT
                 // about the template could not be rendered is this emulator's diagnostic and
                 // is traced.
@@ -420,7 +427,7 @@ pub fn perform_integration(
                      renders"
                 );
                 UnservedIntegration {
-                    refusal: unrenderable_request_refusal(&call.inputs),
+                    refusal: unrenderable_request_refusal(&inputs),
                     reason: super::UNABLE_TO_TRANSFORM_REQUEST.to_string(),
                 }
             })?;

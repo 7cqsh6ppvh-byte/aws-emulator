@@ -46,6 +46,17 @@
 //! renders TEXT, so what it reads is the text form whatever the integration response states
 //! ([`read_by_a_template`]), and the rendering it produces is the payload the stated conversion
 //! is then applied to on its way to the client. Two payloads, one conversion each.
+//!
+//! WHERE a stated conversion of the INTEGRATION REQUEST is performed follows from the same
+//! fact about a template: it is performed where the payload is in the form it converts FROM.
+//! A template reads text and renders text, so the conversion INTO the text form — "converts a
+//! request payload from a binary blob to a base64-encoded string" — has only the METHOD
+//! REQUEST's own payload to be applied over, before the template reads it
+//! ([`request_template_inputs`]), which is what makes `$input.body` the base64 text of a
+//! payload the api declares binary; and the conversion into the BINARY form, whose source is
+//! text, is applied over the body the template RENDERED ([`after_a_request_template`] names
+//! the one left to apply). Each is performed exactly once, so neither a payload a template
+//! read nor the body it rendered is encoded twice.
 
 use super::*;
 
@@ -157,6 +168,52 @@ fn stated_conversion(stated: Option<&str>) -> Option<Form> {
     }
 }
 
+/// What a REQUEST mapping template is rendered against for `call`: its own values, with the
+/// payload in the form a conversion `stated` INTO THE TEXT FORM puts it in.
+///
+/// A mapping template reads text and renders text, so the conversion from the binary form is
+/// performed over the payload the template READS — `$input.body` "returns the raw request
+/// payload as a string", and the string a payload the api declares binary stands for is its
+/// base64 — and the one into the binary form over the body it RENDERED
+/// ([`after_a_request_template`]). The call's values are borrowed where nothing is converted,
+/// so the payload is copied only for the conversion that is performed.
+///
+/// `stated` is the integration's own `contentHandling`; which media types the api declares
+/// binary, and the payload's own, come off the call itself.
+pub(super) fn request_template_inputs<'c>(
+    stated: Option<&str>,
+    call: &'c MethodRequest,
+) -> Cow<'c, TemplateInputs> {
+    let read_as_sent = || Cow::Borrowed(&call.inputs);
+    if stated_conversion(stated) != Some(Form::Text) {
+        return read_as_sent();
+    }
+    // A call with no payload a template can read has none to convert, and one whose payload
+    // already IS text is in the form the template reads: either way the template is rendered
+    // against the call as it stands.
+    let Some(payload) = call.inputs.payload.as_deref() else {
+        return read_as_sent();
+    };
+    let declared = declared_form(&call.media_type, &call.proxy.binary_media_types);
+    if Form::of(payload, declared) == Form::Text {
+        return read_as_sent();
+    }
+    let mut inputs = call.inputs.clone();
+    inputs.payload = Some(encoded(payload));
+    Cow::Owned(inputs)
+}
+
+/// The conversion left to apply to the body a request template RENDERED: the one `stated`,
+/// except where that is the conversion into the TEXT form — performed already over the payload
+/// the template read ([`request_template_inputs`]), and a conversion is performed once, so the
+/// text the template rendered is the body as it stands.
+pub(super) fn after_a_request_template(stated: Option<&str>) -> Option<&str> {
+    match stated_conversion(stated) {
+        Some(Form::Text) => None,
+        _ => stated,
+    }
+}
+
 /// `payload`, held in the form `held`, in the form `target` — the one conversion each way, and
 /// nothing at all for a payload already in the form wanted.
 fn moved(
@@ -175,14 +232,18 @@ fn moved(
                 payload.len()
             ),
         }),
-        (Form::Binary, Form::Text) => Ok(::base64::Engine::encode(
-            &::base64::engine::general_purpose::STANDARD,
-            &payload,
-        )
-        .into_bytes()),
+        (Form::Binary, Form::Text) => Ok(encoded(&payload)),
         // Already in the form wanted: it travels unmodified.
         _ => Ok(payload),
     }
+}
+
+/// The base64 text the bytes `payload` stand for — the text form of a binary payload.
+///
+/// By the maintained coder for the format, over the standard alphabet and padding RFC 4648
+/// states, which is what [`decoded`] reads back.
+fn encoded(payload: &[u8]) -> Vec<u8> {
+    ::base64::Engine::encode(&::base64::engine::general_purpose::STANDARD, payload).into_bytes()
 }
 
 /// The bytes the base64 text `payload` stands for, or `None` for text that is not that
@@ -417,6 +478,93 @@ mod tests {
                      be refused, got {actual:?}"
                 );
             }
+        }
+    }
+
+    /// RULE: a stated conversion is performed where the payload is in the form it converts
+    /// FROM, and a mapping template reads and renders text — so the conversion into the TEXT
+    /// form is performed over the payload the REQUEST template reads, and the one into the
+    /// binary form is left for the body that template rendered.
+    #[test]
+    fn a_request_template_reads_the_form_a_stated_conversion_puts_the_payload_in() {
+        /// (case, the conversion stated, the payload's media type, the payload, the payload the
+        /// template reads, the conversion left for the rendering)
+        type Row<'a> = (
+            &'a str,
+            Option<&'a str>,
+            &'a str,
+            &'a [u8],
+            &'a [u8],
+            Option<&'a str>,
+        );
+        let rows: &[Row<'_>] = &[
+            (
+                "CONVERT_TO_TEXT over a payload the api declares binary is read as its base64",
+                Some(CONVERT_TO_TEXT),
+                "application/octet-stream",
+                &[0, 1, 2, 3],
+                b"AAECAw==",
+                None,
+            ),
+            (
+                "CONVERT_TO_TEXT over bytes that are not text at all, under a text media type",
+                Some(CONVERT_TO_TEXT),
+                "text/plain",
+                &[0xc3],
+                b"ww==",
+                None,
+            ),
+            (
+                "CONVERT_TO_TEXT over a payload that is already text, which is read as sent",
+                Some(CONVERT_TO_TEXT),
+                "text/plain",
+                b"plain words",
+                b"plain words",
+                None,
+            ),
+            (
+                "CONVERT_TO_BINARY is the conversion of the RENDERING, so the payload is read \
+                 as sent",
+                Some(CONVERT_TO_BINARY),
+                "text/plain",
+                b"AAECAw==",
+                b"AAECAw==",
+                Some(CONVERT_TO_BINARY),
+            ),
+            (
+                "nothing stated converts nothing before the template",
+                None,
+                "application/octet-stream",
+                &[0, 1, 2, 3],
+                &[0, 1, 2, 3],
+                None,
+            ),
+        ];
+        for (case, stated, carried, payload, read, left) in rows {
+            let call = MethodRequest::simulated(
+                Some(carried),
+                None,
+                TemplateInputs {
+                    payload: Some(payload.to_vec()),
+                    ..TemplateInputs::default()
+                },
+                lambda_proxy::ProxyInputs {
+                    binary_media_types: binary_media_types(),
+                    ..lambda_proxy::ProxyInputs::default()
+                },
+            );
+            let inputs = request_template_inputs(*stated, &call);
+            assert_eq!(
+                inputs.payload.as_deref(),
+                Some(*read),
+                "case {case:?}: expected the template to read {read:?}, got {:?}",
+                inputs.payload
+            );
+            let actual = after_a_request_template(*stated);
+            assert_eq!(
+                actual, *left,
+                "case {case:?}: expected {left:?} left for the rendering, got {actual:?}"
+            );
         }
     }
 }

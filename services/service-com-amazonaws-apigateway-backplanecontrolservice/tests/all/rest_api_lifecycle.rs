@@ -289,6 +289,27 @@ pub(crate) fn gateway_with_eventbridge_sqs_and_iam() -> Gateway {
     gateway
 }
 
+/// One emulator with this service, Amazon Kinesis Data Streams and AWS IAM mounted on ONE
+/// shared engine.
+///
+/// An `AWS` integration naming a stream action is PERFORMED by making that call against the
+/// service that OWNS the stream, in process, under the role its `credentials` names — and the
+/// record a write lands is that service's to report — so a suite that drives such an
+/// integration needs the stream service to answer the call and IAM to hold the role whose
+/// policies decide whether it is made. Built on the one constructor above, so this service is
+/// mounted and the router configured exactly once in this target.
+pub(crate) fn gateway_with_kinesis_and_iam() -> Gateway {
+    let mut gateway = Gateway::new();
+    let engine = Arc::clone(&gateway.engine);
+    gateway.router.register_service(
+        service_com_amazonaws_kinesis_kinesis_20131202::EmulatedService::new(Arc::clone(&engine)),
+    );
+    gateway.router.register_service(
+        service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(engine),
+    );
+    gateway
+}
+
 /// One emulator with this service AND Amazon EC2 mounted on ONE shared engine.
 ///
 /// A domain name access association's `accessAssociationSource` is resolved against the VPC

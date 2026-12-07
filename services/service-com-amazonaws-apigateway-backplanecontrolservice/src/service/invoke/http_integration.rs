@@ -160,8 +160,16 @@ pub(super) fn onward_request(
     // parameter of the integration request as well as its body
     // ([`mapping_template::Overrides`]): the overrides are what the mappings are then
     // overridden by, and the PATH ones decide the address itself.
-    let (payload, overrides) = match carried {
-        HttpEndpoint::Proxy => (request_payload(req), mapping_template::Overrides::default()),
+    let MappedBody {
+        payload,
+        overrides,
+        carried_in,
+    } = match carried {
+        HttpEndpoint::Proxy => MappedBody {
+            payload: request_payload(req),
+            overrides: mapping_template::Overrides::default(),
+            carried_in: integration.content_handling.as_deref(),
+        },
         HttpEndpoint::Mapped => match mapped_payload(integration, call) {
             Ok(rendered) => rendered,
             Err(unserved) => return Some(PassedThrough::Unserved(unserved)),
@@ -172,7 +180,7 @@ pub(super) fn onward_request(
     // cannot convert is an integration this call cannot be performed through.
     let payload = match content_handling::converted(
         payload,
-        integration.content_handling.as_deref(),
+        carried_in,
         &call.media_type,
         Some(&call.media_type),
         &call.proxy.binary_media_types,
@@ -402,27 +410,20 @@ pub(super) fn onward_request(
             }));
         }
     }
-    // WHICH of the two the request is passed on as, decided on the request as it will
-    // actually be CLAIMED — after the integration's own mapped headers, which have the last
-    // word over the `host` set above. A request whose final host or path names a stage of
-    // THIS plane re-enters this plane's own serving, where `hop` travels with it; deciding it
-    // on the address before the mappings were applied would let a mapping onto `host` send
-    // the request out over the transport and back in through the claim with the count reset,
-    // which is a chain nothing then bounds.
+    // The endpoint a mapping onto `host` named is where the request is going, so the request
+    // this plane re-enters is ADDRESSED there as well: which resource a request addresses is
+    // read off its own target before the header it carries
+    // (`service_common::data_plane_addressing::addressed_authority`), so a target still
+    // naming the `uri`'s host would resolve to no api of this plane. A mapped host this
+    // emulator publishes nothing on is NOT re-addressed: a mapping onto `host` states the
+    // header the backend reads, and where the request is delivered stays the endpoint the
+    // `uri` names.
     let claimed_host = passed
         .headers()
         .get("host")
         .unwrap_or(stated.as_str())
         .to_string();
-    let claims_an_endpoint = endpoint_labels(&claimed_host).is_some();
-    let within_this_plane =
-        claims_an_endpoint || split_execute_api_prefix(path_of(passed.uri())).is_some();
-    // The endpoint a mapping onto `host` named is where the request is going, so the request
-    // this plane re-enters is ADDRESSED there as well: which resource a request addresses is
-    // read off its own target before the header it carries
-    // (`service_common::data_plane_addressing::addressed_authority`), so a target still
-    // naming the `uri`'s host would resolve to no api of this plane.
-    if claims_an_endpoint && claimed_host != stated {
+    if endpoint_labels(&claimed_host).is_some() && claimed_host != stated {
         let re_addressed = re_addressed(passed.uri(), &claimed_host);
         if passed.set_uri(re_addressed).is_err() {
             return Some(PassedThrough::Unserved(UnservedIntegration {
@@ -433,6 +434,23 @@ pub(super) fn onward_request(
             }));
         }
     }
+    // WHICH of the two the request is passed on as, decided on the address the request is
+    // DELIVERED by — read the one way the claim reads it
+    // ([`::service_common::data_plane_addressing::addressed_authority`]: an absolute-form
+    // target's own authority first, the `Host` header second), off the request as it stands
+    // once the mappings and the re-addressing above have had their say. A request delivered to
+    // a stage of THIS plane re-enters this plane's own serving, where `hop` travels with it
+    // ([`MAX_PASSED_THROUGH_HOPS`] bounds the chain); reading the header instead would call a
+    // request whose TARGET still names this plane an onward one, and the transport would
+    // deliver it back in through the claim with the count reset — a chain nothing then bounds.
+    let delivered_to = ::service_common::data_plane_addressing::addressed_authority(
+        passed.uri(),
+        passed.headers().get("host"),
+    )
+    .unwrap_or_default()
+    .to_string();
+    let within_this_plane = endpoint_labels(&delivered_to).is_some()
+        || split_execute_api_prefix(path_of(passed.uri())).is_some();
     Some(if within_this_plane {
         PassedThrough::Request(Box::new(passed))
     } else {
@@ -461,6 +479,26 @@ fn re_addressed(uri: &str, authority: &str) -> String {
     format!("{scheme}://{authority}{after_authority}")
 }
 
+/// What the BODY of one integration request came to, before the request it travels in is
+/// built: the bytes, what the template that rendered them stated about the integration
+/// request's own parameters ([`mapping_template::Overrides`]), and the `contentHandling`
+/// conversion those bytes are still to be carried in.
+///
+/// The third member is what keeps a conversion from being performed twice: a template reads
+/// and renders TEXT, so a stated conversion into the text form was already performed over the
+/// payload the template READ ([`content_handling::request_template_inputs`]) and is `None`
+/// here, while the one into the binary form is the rendering's to carry
+/// ([`content_handling::after_a_request_template`]).
+struct MappedBody<'i> {
+    /// The bytes the integration request carries.
+    payload: Vec<u8>,
+    /// What the request template stated about the integration request's parameters.
+    overrides: mapping_template::Overrides,
+    /// The conversion still to be applied to [`Self::payload`], as `Integration$contentHandling`
+    /// spells it.
+    carried_in: Option<&'i str>,
+}
+
 /// The body a STANDARD (non-proxy) integration request carries, and what the template that
 /// rendered it STATED about the integration request's own parameters: what the integration's
 /// `requestTemplates` and `passthroughBehavior` make of the method request's own payload.
@@ -477,31 +515,45 @@ fn re_addressed(uri: &str, authority: &str) -> String {
 /// A body no template rendered states nothing: an override is something a TEMPLATE says, so a
 /// request whose body was passed through unmapped carries the parameters its mappings produced
 /// and no others.
-fn mapped_payload(
-    integration: &GetIntegrationOutput,
+///
+/// Answered with the conversion that body is still to be carried in: a template reads and
+/// renders TEXT, so a stated conversion into the text form is performed over the payload the
+/// template READS and not again over its rendering
+/// ([`content_handling::after_a_request_template`]). See [`MappedBody`] for the three parts.
+fn mapped_payload<'i>(
+    integration: &'i GetIntegrationOutput,
     call: &MethodRequest,
-) -> Result<(Vec<u8>, mapping_template::Overrides), UnservedIntegration> {
+) -> Result<MappedBody<'i>, UnservedIntegration> {
+    let stated = integration.content_handling.as_deref();
     match request_mapping(integration, call) {
-        RequestMapping::Mapped(template) => rendered_mapping_template(template, &call.inputs)
-            .map(|rendering| (rendering.text.into_bytes(), rendering.request))
-            .map_err(|reason| {
-                // AWS's own sentence reaches the caller's log; the detail is traced.
-                ::tracing::warn!(
-                    content_type = %call.media_type,
-                    bytes = template.len(),
-                    %reason,
-                    "the integration request's mapping template is not one this emulator \
-                     renders"
-                );
-                UnservedIntegration {
-                    refusal: unrenderable_request_refusal(&call.inputs),
-                    reason: super::UNABLE_TO_TRANSFORM_REQUEST.to_string(),
-                }
-            }),
-        RequestMapping::PassedThrough => Ok((
-            call.inputs.payload.clone().unwrap_or_default(),
-            mapping_template::Overrides::default(),
-        )),
+        RequestMapping::Mapped(template) => {
+            let inputs = content_handling::request_template_inputs(stated, call);
+            rendered_mapping_template(template, &inputs)
+                .map(|rendering| MappedBody {
+                    payload: rendering.text.into_bytes(),
+                    overrides: rendering.request,
+                    carried_in: content_handling::after_a_request_template(stated),
+                })
+                .map_err(|reason| {
+                    // AWS's own sentence reaches the caller's log; the detail is traced.
+                    ::tracing::warn!(
+                        content_type = %call.media_type,
+                        bytes = template.len(),
+                        %reason,
+                        "the integration request's mapping template is not one this emulator \
+                         renders"
+                    );
+                    UnservedIntegration {
+                        refusal: unrenderable_request_refusal(&inputs),
+                        reason: super::UNABLE_TO_TRANSFORM_REQUEST.to_string(),
+                    }
+                })
+        }
+        RequestMapping::PassedThrough => Ok(MappedBody {
+            payload: call.inputs.payload.clone().unwrap_or_default(),
+            overrides: mapping_template::Overrides::default(),
+            carried_in: stated,
+        }),
         RequestMapping::Unsupported => Err(UnservedIntegration {
             refusal: UNSUPPORTED_MEDIA_TYPE,
             reason: format!(
